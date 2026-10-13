@@ -20,10 +20,10 @@ st.set_page_config(
 # ==================================================
 
 # 主管面試題數
-MANAGER_QUESTIONS = 6
+MANAGER_QUESTIONS = 2
 
 # HR 面試題數
-HR_QUESTIONS = 4
+HR_QUESTIONS = 2
 
 # 每個主問題最多追問幾次
 MAX_FOLLOWUPS = 3
