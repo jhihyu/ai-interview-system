@@ -4,3 +4,4 @@ openpyxl
 python-dotenv
 google-genai
 pydantic
+supabase
