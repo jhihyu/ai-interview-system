@@ -4,29 +4,40 @@
 # AI 輔助人才初篩系統
 # HR / 管理員端
 #
+# Supabase 雲端版本
+#
 # 功能：
-# 1. 讀取 interviews/面試紀錄
-# 2. 顯示所有已完成候選人
-# 3. 搜尋候選人
-# 4. 顯示整體分數與初篩結果
-# 5. 五大核心維度
-# 6. 雷達圖
-# 7. 整體優勢 / 改善方向
-# 8. Red Flag
-# 9. HR 初篩摘要
-# 10. 面試逐題紀錄
-# 11. 主回答 / 追問錄音
-# 12. AI 詳細評分
-# 13. Excel 評估報告下載
+# 1. 從 Supabase interviews 讀取候選人
+# 2. 搜尋候選人
+# 3. 顯示整體分數與初篩結果
+# 4. 顯示五大核心維度
+# 5. 雷達圖
+# 6. 整體優勢 / 改善方向
+# 7. Red Flag
+# 8. HR 初篩摘要
+# 9. 面試逐題紀錄
+# 10. 主回答 / 追問錄音
+# 11. AI 詳細評分
+# 12. Excel 評估報告下載
 # ============================================================
 
 
-import json
-from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
+
+
+# ============================================================
+# Database
+# ============================================================
+
+from database import (
+    list_interviews,
+    download_audio_bytes,
+)
 
 
 # ============================================================
@@ -51,26 +62,11 @@ st.set_page_config(
 
 
 # ============================================================
-# 專題根目錄
+# 台灣時區
 # ============================================================
 
-BASE_DIR = (
-    Path(__file__)
-    .resolve()
-    .parent
-)
-
-
-# ============================================================
-# 面試資料根目錄
-# ============================================================
-
-INTERVIEW_ROOT = (
-    BASE_DIR
-    /
-    "interviews"
-    /
-    "面試紀錄"
+TAIPEI_TZ = ZoneInfo(
+    "Asia/Taipei"
 )
 
 
@@ -112,286 +108,6 @@ CORE_DIMENSION_ORDER = [
 
 
 # ============================================================
-# JSON 讀取
-# ============================================================
-
-def load_json(
-    path,
-):
-
-    path = Path(
-        path
-    )
-
-    if not path.exists():
-
-        return None
-
-    try:
-
-        with open(
-            path,
-            "r",
-            encoding="utf-8",
-        ) as file:
-
-            return json.load(
-                file
-            )
-
-    except Exception as e:
-
-        print(
-            "[JSON 讀取失敗]",
-            path,
-            e,
-        )
-
-        return None
-
-
-# ============================================================
-# Evaluation JSON 解包
-#
-# evaluation.json 目前格式可能是：
-#
-# {
-#   "candidate_name": ...,
-#   "evaluation": {
-#       ...
-#   }
-# }
-#
-# 所以這裡直接拿 evaluation。
-# ============================================================
-
-def unwrap_evaluation(
-    data,
-):
-
-    if not isinstance(
-        data,
-        dict,
-    ):
-
-        return {}
-
-    evaluation = (
-        data.get(
-            "evaluation"
-        )
-    )
-
-    if isinstance(
-        evaluation,
-        dict,
-    ):
-
-        return evaluation
-
-    return data
-
-
-# ============================================================
-# 讀取所有候選人
-# ============================================================
-
-def load_all_interviews():
-
-    results = []
-
-    if not (
-        INTERVIEW_ROOT.exists()
-    ):
-
-        return results
-
-    folders = [
-
-        folder
-
-        for folder
-        in INTERVIEW_ROOT.iterdir()
-
-        if folder.is_dir()
-    ]
-
-    # --------------------------------------------------------
-    # 最新面試在前面
-    # --------------------------------------------------------
-
-    folders.sort(
-        key=lambda path:
-            path.stat().st_mtime,
-        reverse=True,
-    )
-
-    for folder in folders:
-
-        interview_path = (
-            folder
-            /
-            "interview.json"
-        )
-
-        evaluation_path = (
-            folder
-            /
-            "evaluation.json"
-        )
-
-        summary_path = (
-            folder
-            /
-            "summary.json"
-        )
-
-        # ----------------------------------------------------
-        # 沒有 interview.json
-        # 可能只是之前測試留下的 WAV
-        # ----------------------------------------------------
-
-        if not interview_path.exists():
-
-            continue
-
-        interview_data = (
-            load_json(
-                interview_path
-            )
-            or
-            {}
-        )
-
-        evaluation_json = (
-            load_json(
-                evaluation_path
-            )
-            or
-            {}
-        )
-
-        summary_data = (
-            load_json(
-                summary_path
-            )
-            or
-            {}
-        )
-
-        evaluation = (
-            unwrap_evaluation(
-                evaluation_json
-            )
-        )
-
-        candidate_name = (
-
-            summary_data.get(
-                "candidate_name"
-            )
-
-            or
-
-            interview_data.get(
-                "candidate_name"
-            )
-
-            or
-
-            "未知候選人"
-        )
-
-        job_name = (
-
-            summary_data.get(
-                "job_name"
-            )
-
-            or
-
-            interview_data.get(
-                "job_name"
-            )
-
-            or
-
-            ""
-        )
-
-        job_code = (
-
-            summary_data.get(
-                "job_code"
-            )
-
-            or
-
-            interview_data.get(
-                "job_code"
-            )
-
-            or
-
-            ""
-        )
-
-        saved_at = (
-
-            summary_data.get(
-                "saved_at"
-            )
-
-            or
-
-            interview_data.get(
-                "interview_time"
-            )
-
-            or
-
-            ""
-        )
-
-        results.append(
-            {
-
-                "folder":
-                    folder,
-
-                "folder_name":
-                    folder.name,
-
-                "candidate_name":
-                    candidate_name,
-
-                "job_name":
-                    job_name,
-
-                "job_code":
-                    job_code,
-
-                "saved_at":
-                    saved_at,
-
-                "interview":
-                    interview_data,
-
-                "evaluation_json":
-                    evaluation_json,
-
-                "evaluation":
-                    evaluation,
-
-                "summary":
-                    summary_data,
-            }
-        )
-
-    return results
-
-
-# ============================================================
 # 分數格式
 # ============================================================
 
@@ -411,7 +127,255 @@ def format_score(
 
 
 # ============================================================
-# 取得五大核心維度
+# 時間格式
+# ============================================================
+
+def format_datetime(
+    value,
+):
+
+    if not value:
+        return "-"
+
+    try:
+
+        text = str(
+            value
+        ).strip()
+
+        # ----------------------------------------------------
+        # Z = UTC
+        # ----------------------------------------------------
+
+        if text.endswith(
+            "Z"
+        ):
+
+            text = (
+                text[:-1]
+                +
+                "+00:00"
+            )
+
+        dt = datetime.fromisoformat(
+            text
+        )
+
+        # ----------------------------------------------------
+        # 沒有 timezone
+        # 暫時當台灣時間
+        # ----------------------------------------------------
+
+        if dt.tzinfo is None:
+
+            dt = dt.replace(
+                tzinfo=TAIPEI_TZ
+            )
+
+        else:
+
+            dt = dt.astimezone(
+                TAIPEI_TZ
+            )
+
+        return dt.strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+
+    except Exception:
+
+        return str(
+            value
+        ).replace(
+            "T",
+            " ",
+        )
+
+
+# ============================================================
+# 讀取所有候選人
+# ============================================================
+
+def load_all_interviews():
+
+    try:
+
+        data = (
+            list_interviews()
+            or
+            []
+        )
+
+    except Exception as e:
+
+        st.error(
+            "Supabase 面試資料讀取失敗。"
+        )
+
+        st.exception(
+            e
+        )
+
+        return []
+
+    results = []
+
+    for item in data:
+
+        if not isinstance(
+            item,
+            dict,
+        ):
+
+            continue
+
+        # ----------------------------------------------------
+        # 正式管理平台只顯示 completed
+        # 測試資料不顯示
+        # ----------------------------------------------------
+
+        status = str(
+            item.get(
+                "status",
+                "",
+            )
+            or
+            ""
+        ).strip()
+
+        if status != "completed":
+            continue
+
+        interview_data = (
+            item.get(
+                "interview",
+                {},
+            )
+            or
+            {}
+        )
+
+        evaluation = (
+            item.get(
+                "evaluation",
+                {},
+            )
+            or
+            {}
+        )
+
+        candidate_name = (
+            item.get(
+                "candidate_name"
+            )
+            or
+            interview_data.get(
+                "candidate_name"
+            )
+            or
+            "未知候選人"
+        )
+
+        job_name = (
+            item.get(
+                "job_name"
+            )
+            or
+            interview_data.get(
+                "job_name"
+            )
+            or
+            ""
+        )
+
+        job_code = (
+            item.get(
+                "job_code"
+            )
+            or
+            interview_data.get(
+                "job_code"
+            )
+            or
+            ""
+        )
+
+        interview_time = (
+            item.get(
+                "interview_time"
+            )
+            or
+            interview_data.get(
+                "interview_time"
+            )
+            or
+            item.get(
+                "saved_at",
+                "",
+            )
+        )
+
+        results.append(
+            {
+
+                "id":
+                    item.get(
+                        "id",
+                        "",
+                    ),
+
+                "session_id":
+                    item.get(
+                        "session_id",
+                        "",
+                    ),
+
+                "candidate_name":
+                    candidate_name,
+
+                "job_name":
+                    job_name,
+
+                "job_code":
+                    job_code,
+
+                "saved_at":
+                    interview_time,
+
+                "status":
+                    status,
+
+                "overall_score":
+                    item.get(
+                        "overall_score",
+                        0,
+                    ),
+
+                "screening_result":
+                    item.get(
+                        "screening_result",
+                        "",
+                    ),
+
+                "red_flags":
+                    item.get(
+                        "red_flags",
+                        [],
+                    ),
+
+                "interview":
+                    interview_data,
+
+                "evaluation":
+                    evaluation,
+            }
+        )
+
+    return results
+
+
+# ============================================================
+# 五大核心維度
 # ============================================================
 
 def get_core_dimensions(
@@ -428,7 +392,7 @@ def get_core_dimensions(
     dimensions = (
         evaluation.get(
             "core_dimensions",
-            {}
+            {},
         )
         or
         {}
@@ -448,7 +412,7 @@ def get_core_dimensions(
         )
 
         # ----------------------------------------------------
-        # 如果格式是：
+        # 可能格式：
         #
         # "Communication": {
         #     "score": 82
@@ -527,7 +491,9 @@ def render_radar_chart(
         np.linspace(
             0,
             2 * np.pi,
-            len(labels),
+            len(
+                labels
+            ),
             endpoint=False,
         )
         .tolist()
@@ -540,10 +506,6 @@ def render_radar_chart(
             angles[0]
         ]
     )
-
-    # ========================================================
-    # 中文字型
-    # ========================================================
 
     plt.rcParams[
         "font.sans-serif"
@@ -630,84 +592,20 @@ def render_radar_chart(
 
 
 # ============================================================
-# 找錄音
+# Supabase 錄音播放器
 # ============================================================
 
-def find_audio_file(
-    folder,
-    audio_path,
-    fallback_name=None,
+def render_cloud_audio(
+    storage_path,
 ):
 
-    folder = Path(
-        folder
-    )
+    storage_path = str(
+        storage_path
+        or
+        ""
+    ).strip()
 
-    # ========================================================
-    # JSON 有路徑
-    # ========================================================
-
-    if audio_path:
-
-        original = Path(
-            str(
-                audio_path
-            )
-        )
-
-        # ----------------------------------------------------
-        # 完整路徑還存在
-        # ----------------------------------------------------
-
-        if original.exists():
-
-            return original
-
-        # ----------------------------------------------------
-        # 部署或搬資料後
-        # 原始完整路徑可能失效
-        #
-        # 改用檔名去目前 folder 找
-        # ----------------------------------------------------
-
-        local_file = (
-            folder
-            /
-            original.name
-        )
-
-        if local_file.exists():
-
-            return local_file
-
-    # ========================================================
-    # Fallback Name
-    # ========================================================
-
-    if fallback_name:
-
-        fallback = (
-            folder
-            /
-            fallback_name
-        )
-
-        if fallback.exists():
-
-            return fallback
-
-    return None
-
-
-# ============================================================
-# 播放錄音
-# ============================================================
-
-def render_audio(
-    audio_path,
-):
-
-    if audio_path is None:
+    if not storage_path:
 
         st.caption(
             "目前沒有找到錄音檔。"
@@ -717,25 +615,32 @@ def render_audio(
 
     try:
 
-        with open(
-            audio_path,
-            "rb",
-        ) as file:
-
-            audio_bytes = (
-                file.read()
+        audio_bytes = (
+            download_audio_bytes(
+                storage_path
             )
-
-        st.audio(
-            audio_bytes,
-            format="audio/wav",
         )
 
     except Exception as e:
 
         st.caption(
-            f"錄音讀取失敗：{e}"
+            f"錄音下載失敗：{e}"
         )
+
+        return
+
+    if not audio_bytes:
+
+        st.caption(
+            "目前沒有找到雲端錄音檔。"
+        )
+
+        return
+
+    st.audio(
+        audio_bytes,
+        format="audio/wav",
+    )
 
 
 # ============================================================
@@ -756,6 +661,19 @@ def render_sidebar(
 
     st.sidebar.divider()
 
+    # --------------------------------------------------------
+    # 更新按鈕
+    # --------------------------------------------------------
+
+    if st.sidebar.button(
+        "🔄 重新整理",
+        use_container_width=True,
+    ):
+
+        st.rerun()
+
+    st.sidebar.divider()
+
     if not interviews:
 
         st.sidebar.warning(
@@ -764,14 +682,15 @@ def render_sidebar(
 
         return None
 
-    # ========================================================
+    # --------------------------------------------------------
     # Search
-    # ========================================================
+    # --------------------------------------------------------
 
     search_text = (
         st.sidebar.text_input(
             "🔍 搜尋候選人",
-            placeholder="輸入姓名或職缺",
+            placeholder=
+                "輸入姓名或職缺",
         )
         .strip()
         .lower()
@@ -790,7 +709,8 @@ def render_sidebar(
         if (
             not search_text
             or
-            search_text in searchable
+            search_text
+            in searchable
         ):
 
             filtered.append(
@@ -805,9 +725,9 @@ def render_sidebar(
 
         return None
 
-    # ========================================================
+    # --------------------------------------------------------
     # Candidate Options
-    # ========================================================
+    # --------------------------------------------------------
 
     options = {}
 
@@ -815,15 +735,22 @@ def render_sidebar(
         filtered
     ):
 
+        display_time = (
+            format_datetime(
+                item.get(
+                    "saved_at",
+                    "",
+                )
+            )
+        )
+
         label = (
             f"{item['candidate_name']}"
             f"｜"
-            f"{item['job_name']}"
+            f"{item['job_name'] or item['job_code']}"
+            f"｜"
+            f"{display_time}"
         )
-
-        # ----------------------------------------------------
-        # 同名同職缺
-        # ----------------------------------------------------
 
         if label in options:
 
@@ -871,9 +798,12 @@ def render_candidate_header(
 ):
 
     interview_data = (
-        selected[
-            "interview"
-        ]
+        selected.get(
+            "interview",
+            {},
+        )
+        or
+        {}
     )
 
     st.title(
@@ -895,9 +825,10 @@ def render_candidate_header(
 
         st.metric(
             "候選人",
-            selected[
-                "candidate_name"
-            ],
+            selected.get(
+                "candidate_name",
+                "-",
+            ),
         )
 
     with col2:
@@ -905,13 +836,17 @@ def render_candidate_header(
         st.metric(
             "應徵職缺",
             (
-                selected[
-                    "job_name"
-                ]
+                selected.get(
+                    "job_name",
+                    "",
+                )
                 or
-                selected[
-                    "job_code"
-                ]
+                selected.get(
+                    "job_code",
+                    "",
+                )
+                or
+                "-"
             ),
         )
 
@@ -934,29 +869,13 @@ def render_candidate_header(
 
     with col4:
 
-        saved_at = (
-            selected.get(
-                "saved_at",
-                "",
-            )
-        )
-
-        display_time = (
-            str(
-                saved_at
-            )
-            .replace(
-                "T",
-                " ",
-            )
-        )
-
         st.metric(
             "面試時間",
-            (
-                display_time
-                if display_time
-                else "-"
+            format_datetime(
+                selected.get(
+                    "saved_at",
+                    "",
+                )
             ),
         )
 
@@ -971,9 +890,12 @@ def render_excel_download(
 ):
 
     interview_data = (
-        selected[
-            "interview"
-        ]
+        selected.get(
+            "interview",
+            {},
+        )
+        or
+        {}
     )
 
     records = (
@@ -985,37 +907,38 @@ def render_excel_download(
         []
     )
 
-    # ========================================================
-    # 建立 Excel Bytes
-    # ========================================================
-
     try:
 
         excel_bytes = (
             get_evaluation_excel_bytes(
 
                 candidate_name=(
-                    selected[
-                        "candidate_name"
-                    ]
+                    selected.get(
+                        "candidate_name",
+                        "",
+                    )
                 ),
 
                 job_name=(
-                    selected[
-                        "job_name"
-                    ]
+                    selected.get(
+                        "job_name",
+                        "",
+                    )
                 ),
 
                 job_code=(
-                    selected[
-                        "job_code"
-                    ]
+                    selected.get(
+                        "job_code",
+                        "",
+                    )
                 ),
 
                 interview_time=(
-                    selected.get(
-                        "saved_at",
-                        "",
+                    format_datetime(
+                        selected.get(
+                            "saved_at",
+                            "",
+                        )
                     )
                 ),
 
@@ -1041,22 +964,14 @@ def render_excel_download(
 
         return
 
-    # ========================================================
-    # Filename
-    # ========================================================
-
     filename = (
 
-        f"{safe_filename(selected['candidate_name'])}_"
+        f"{safe_filename(selected.get('candidate_name', 'candidate'))}_"
 
-        f"{safe_filename(selected['job_code'] or selected['job_name'])}_"
+        f"{safe_filename(selected.get('job_code') or selected.get('job_name') or 'job')}_"
 
         f"AI初篩評估報告.xlsx"
     )
-
-    # ========================================================
-    # Button
-    # ========================================================
 
     st.download_button(
 
@@ -1086,6 +1001,7 @@ def render_excel_download(
 # ============================================================
 
 def render_overall_evaluation(
+    selected,
     evaluation,
 ):
 
@@ -1096,21 +1012,30 @@ def render_overall_evaluation(
     overall_score = (
         evaluation.get(
             "overall_score",
-            0,
+            selected.get(
+                "overall_score",
+                0,
+            ),
         )
     )
 
     screening_result = (
         evaluation.get(
             "screening_result",
-            "-"
+            selected.get(
+                "screening_result",
+                "-",
+            ),
         )
     )
 
     red_flags = (
         evaluation.get(
             "red_flags",
-            [],
+            selected.get(
+                "red_flags",
+                [],
+            ),
         )
         or
         []
@@ -1133,7 +1058,9 @@ def render_overall_evaluation(
 
         st.metric(
             "初篩結果",
-            screening_result,
+            screening_result
+            or
+            "-",
         )
 
     with col3:
@@ -1179,12 +1106,16 @@ def render_dimensions(
         CORE_DIMENSION_ORDER
     ):
 
-        with cols[index]:
+        with cols[
+            index
+        ]:
 
             st.metric(
+
                 CORE_DIMENSION_ZH[
                     key
                 ],
+
                 format_score(
                     dimensions[
                         key
@@ -1391,9 +1322,9 @@ def find_question_score(
         []
     )
 
-    # ========================================================
-    # 先找 question_number
-    # ========================================================
+    # --------------------------------------------------------
+    # 優先找 question_number
+    # --------------------------------------------------------
 
     for item in scores:
 
@@ -1425,9 +1356,9 @@ def find_question_score(
 
             return item
 
-    # ========================================================
-    # fallback：直接按照 index
-    # ========================================================
+    # --------------------------------------------------------
+    # fallback index
+    # --------------------------------------------------------
 
     index = (
         question_number
@@ -1475,9 +1406,12 @@ def render_question_details(
     )
 
     interview_data = (
-        selected[
-            "interview"
-        ]
+        selected.get(
+            "interview",
+            {},
+        )
+        or
+        {}
     )
 
     records = (
@@ -1487,12 +1421,6 @@ def render_question_details(
         )
         or
         []
-    )
-
-    folder = (
-        selected[
-            "folder"
-        ]
     )
 
     if not records:
@@ -1528,7 +1456,9 @@ def render_question_details(
         dimension_zh = (
             CORE_DIMENSION_ZH.get(
                 dimension,
-                dimension,
+                dimension
+                or
+                "-",
             )
         )
 
@@ -1609,7 +1539,7 @@ def render_question_details(
             # =================================================
 
             st.markdown(
-                "## ❓ 主問題"
+                "### ❓ 主問題"
             )
 
             st.write(
@@ -1624,7 +1554,7 @@ def render_question_details(
             # =================================================
 
             st.markdown(
-                "## 🗣️ 候選人主回答"
+                "### 🗣️ 候選人主回答"
             )
 
             main_answer = str(
@@ -1653,31 +1583,18 @@ def render_question_details(
             # =================================================
 
             st.markdown(
-                "## 🔊 主回答錄音"
+                "### 🔊 主回答錄音"
             )
 
-            main_audio = (
-                find_audio_file(
-
-                    folder=(
-                        folder
-                    ),
-
-                    audio_path=(
-                        record.get(
-                            "main_audio_path",
-                            "",
-                        )
-                    ),
-
-                    fallback_name=(
-                        f"main__{index - 1}.wav"
-                    ),
+            main_storage_path = (
+                record.get(
+                    "main_audio_storage_path",
+                    "",
                 )
             )
 
-            render_audio(
-                main_audio
+            render_cloud_audio(
+                main_storage_path
             )
 
             # =================================================
@@ -1698,10 +1615,13 @@ def render_question_details(
                 st.divider()
 
                 st.markdown(
-                    "## 🔎 AI 動態追問"
+                    "### 🔎 AI 動態追問"
                 )
 
-                for followup_index, followup in enumerate(
+                for (
+                    followup_index,
+                    followup,
+                ) in enumerate(
                     followups,
                     start=1,
                 ):
@@ -1712,12 +1632,8 @@ def render_question_details(
                         {}
                     )
 
-                    # -----------------------------------------
-                    # Followup Question
-                    # -----------------------------------------
-
                     st.markdown(
-                        f"### 追問 {followup_index}"
+                        f"#### 追問 {followup_index}"
                     )
 
                     st.write(
@@ -1726,10 +1642,6 @@ def render_question_details(
                             "",
                         )
                     )
-
-                    # -----------------------------------------
-                    # Followup Answer
-                    # -----------------------------------------
 
                     st.markdown(
                         "**候選人回答**"
@@ -1756,10 +1668,6 @@ def render_question_details(
                             "沒有逐字稿。"
                         )
 
-                    # -----------------------------------------
-                    # Reason
-                    # -----------------------------------------
-
                     reason = str(
                         followup.get(
                             "reason",
@@ -1775,39 +1683,19 @@ def render_question_details(
                             f"AI 追問原因：{reason}"
                         )
 
-                    # -----------------------------------------
-                    # Audio
-                    # -----------------------------------------
-
                     st.markdown(
                         "**追問回答錄音**"
                     )
 
-                    followup_audio = (
-                        find_audio_file(
-
-                            folder=(
-                                folder
-                            ),
-
-                            audio_path=(
-                                followup.get(
-                                    "audio_path",
-                                    "",
-                                )
-                            ),
-
-                            fallback_name=(
-                                f"followup__"
-                                f"{index - 1}__"
-                                f"{followup_index - 1}"
-                                f".wav"
-                            ),
+                    followup_storage_path = (
+                        followup.get(
+                            "audio_storage_path",
+                            "",
                         )
                     )
 
-                    render_audio(
-                        followup_audio
+                    render_cloud_audio(
+                        followup_storage_path
                     )
 
                     st.divider()
@@ -1817,7 +1705,7 @@ def render_question_details(
             # =================================================
 
             st.markdown(
-                "## 🤖 AI 評分"
+                "### 🤖 AI 評分"
             )
 
             if not score_data:
@@ -1881,7 +1769,7 @@ def render_question_details(
                 )
 
             # =================================================
-            # Red Flag
+            # Red Flag / Penalty
             # =================================================
 
             red_flag_level = (
@@ -2046,7 +1934,7 @@ def render_question_details(
 def main():
 
     # ========================================================
-    # Load
+    # Load Supabase
     # ========================================================
 
     interviews = (
@@ -2093,9 +1981,12 @@ def main():
     )
 
     evaluation = (
-        selected[
-            "evaluation"
-        ]
+        selected.get(
+            "evaluation",
+            {},
+        )
+        or
+        {}
     )
 
     # ========================================================
@@ -2121,7 +2012,7 @@ def main():
 
         st.warning(
             "這位候選人的面試紀錄存在，"
-            "但目前找不到 evaluation.json。"
+            "但目前沒有找到 AI 評分資料。"
         )
 
         render_question_details(
@@ -2136,7 +2027,8 @@ def main():
     # ========================================================
 
     render_overall_evaluation(
-        evaluation
+        selected,
+        evaluation,
     )
 
     # ========================================================

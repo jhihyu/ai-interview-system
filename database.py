@@ -2,82 +2,86 @@
 # database.py
 #
 # AI 輔助人才初篩系統
-# 本機面試資料儲存模組
+#
+# Supabase 雲端資料儲存模組
 #
 # 功能：
-# 1. 建立每一場面試的資料夾
-# 2. 儲存 interview.json
-# 3. 儲存 evaluation.json
-# 4. 保留錄音檔原本位置
-# 5. 提供 admin_app.py 後續讀取
+# 1. 面試資料 → Supabase interviews table
+# 2. AI 評分 → Supabase interviews table
+# 3. WAV 錄音 → Supabase Storage / interview-audio
+# 4. 提供 admin_app.py 查詢所有面試
+# 5. 提供私有錄音 Signed URL
 # ============================================================
 
-import json
 
+import hashlib
+import re
+
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 
+from supabase import create_client
+
+from config import get_config
+
 
 # ============================================================
-# 專題根目錄
+# Supabase 設定
 # ============================================================
 
-BASE_DIR = (
-    Path(__file__)
-    .resolve()
-    .parent
+SUPABASE_URL = get_config(
+    "SUPABASE_URL"
 )
 
+SUPABASE_SECRET_KEY = get_config(
+    "SUPABASE_SECRET_KEY"
+)
 
-# ============================================================
-# 面試資料根目錄
-# ============================================================
-
-INTERVIEW_ROOT = (
-    BASE_DIR
-    /
+SUPABASE_TABLE = (
     "interviews"
-    /
-    "面試紀錄"
+)
+
+SUPABASE_AUDIO_BUCKET = (
+    "interview-audio"
 )
 
 
 # ============================================================
-# 確保資料夾存在
+# 檢查 Supabase 設定
 # ============================================================
 
-INTERVIEW_ROOT.mkdir(
-    parents=True,
-    exist_ok=True,
+if not SUPABASE_URL:
+    raise RuntimeError(
+        "❌ 找不到 SUPABASE_URL"
+    )
+
+if not SUPABASE_SECRET_KEY:
+    raise RuntimeError(
+        "❌ 找不到 SUPABASE_SECRET_KEY"
+    )
+
+
+# ============================================================
+# Supabase Client
+# ============================================================
+
+supabase = create_client(
+    SUPABASE_URL,
+    SUPABASE_SECRET_KEY,
 )
 
 
 # ============================================================
-# JSON 轉換工具
-#
-# 有些 AI 回傳結果可能是：
-# - Pydantic Model
-# - dict
-# - list
-# - pandas / numpy 數值
-#
-# 這裡統一轉成可以寫入 JSON 的格式
+# JSON 安全轉換
 # ============================================================
 
 def make_json_serializable(
     value,
 ):
 
-    # --------------------------------------------------------
-    # None
-    # --------------------------------------------------------
-
     if value is None:
         return None
-
-    # --------------------------------------------------------
-    # 基本型別
-    # --------------------------------------------------------
 
     if isinstance(
         value,
@@ -88,57 +92,30 @@ def make_json_serializable(
             bool,
         ),
     ):
-
         return value
-
-    # --------------------------------------------------------
-    # Path
-    # --------------------------------------------------------
 
     if isinstance(
         value,
         Path,
     ):
-
-        return str(
-            value
-        )
-
-    # --------------------------------------------------------
-    # datetime
-    # --------------------------------------------------------
+        return str(value)
 
     if isinstance(
         value,
         datetime,
     ):
-
-        return (
-            value.isoformat()
-        )
-
-    # --------------------------------------------------------
-    # dict
-    # --------------------------------------------------------
+        return value.isoformat()
 
     if isinstance(
         value,
         dict,
     ):
-
         return {
             str(key):
-                make_json_serializable(
-                    item
-                )
-
+                make_json_serializable(item)
             for key, item
             in value.items()
         }
-
-    # --------------------------------------------------------
-    # list / tuple
-    # --------------------------------------------------------
 
     if isinstance(
         value,
@@ -147,90 +124,59 @@ def make_json_serializable(
             tuple,
         ),
     ):
-
         return [
-            make_json_serializable(
-                item
-            )
-
+            make_json_serializable(item)
             for item
             in value
         ]
-
-    # --------------------------------------------------------
-    # Pydantic v2
-    # --------------------------------------------------------
 
     if hasattr(
         value,
         "model_dump",
     ):
-
         try:
-
-            return (
-                make_json_serializable(
-                    value.model_dump()
-                )
+            return make_json_serializable(
+                value.model_dump()
             )
-
         except Exception:
-
             pass
-
-    # --------------------------------------------------------
-    # Pydantic v1
-    # --------------------------------------------------------
 
     if hasattr(
         value,
         "dict",
     ):
-
         try:
-
-            return (
-                make_json_serializable(
-                    value.dict()
-                )
+            return make_json_serializable(
+                value.dict()
             )
-
         except Exception:
-
             pass
-
-    # --------------------------------------------------------
-    # numpy / pandas scalar
-    # --------------------------------------------------------
 
     if hasattr(
         value,
         "item",
     ):
-
         try:
-
-            return (
-                make_json_serializable(
-                    value.item()
-                )
+            return make_json_serializable(
+                value.item()
             )
-
         except Exception:
-
             pass
 
-    # --------------------------------------------------------
-    # 最後備援
-    # --------------------------------------------------------
-
-    return str(
-        value
-    )
+    return str(value)
 
 
 # ============================================================
-# 安全檔名
+# Storage 安全名稱
+#
+# 只允許：
+# 英文
+# 數字
+# _
+# -
+# .
+#
+# 中文會自動轉成 hash
 # ============================================================
 
 def safe_filename(
@@ -238,54 +184,121 @@ def safe_filename(
 ):
 
     text = str(
-        value or "unknown"
+        value
+        or
+        "unknown"
     ).strip()
 
     if not text:
+        return "unknown"
 
-        text = "unknown"
-
-    invalid_chars = (
-        '\\/:*?"<>|'
+    ascii_text = re.sub(
+        r"[^A-Za-z0-9._-]+",
+        "_",
+        text,
     )
 
-    for char in invalid_chars:
+    ascii_text = re.sub(
+        r"_+",
+        "_",
+        ascii_text,
+    )
 
-        text = text.replace(
-            char,
-            "_",
-        )
-
-    text = (
-        text
-        .replace(
-            "\n",
-            "_",
-        )
-        .replace(
-            "\r",
-            "_",
+    ascii_text = (
+        ascii_text
+        .strip(
+            "._-"
         )
     )
 
-    return text
+    # --------------------------------------------------------
+    # 如果整個名稱都是中文
+    # 轉完可能會變空
+    # --------------------------------------------------------
+
+    if not ascii_text:
+
+        digest = hashlib.sha256(
+            text.encode(
+                "utf-8"
+            )
+        ).hexdigest()[:12]
+
+        ascii_text = (
+            f"user_{digest}"
+        )
+
+    return ascii_text
 
 
 # ============================================================
-# 取得本次面試資料夾
-#
-# 優先使用 voice_interview.py 已建立的錄音資料夾
-#
-# 例如：
-#
-# 20261024_031512_1_AMHS
+# 產生 Session ID
 # ============================================================
 
-def find_or_create_interview_folder(
+def generate_session_id():
+
+    return (
+        datetime.now()
+        .strftime(
+            "%Y%m%d_%H%M%S"
+        )
+    )
+
+
+# ============================================================
+# 檢查本機錄音是否存在
+# ============================================================
+
+def audio_file_exists(
+    audio_path,
+):
+
+    if not audio_path:
+        return False
+
+    try:
+
+        path = Path(
+            audio_path
+        )
+
+        return (
+            path.exists()
+            and
+            path.is_file()
+        )
+
+    except Exception:
+
+        return False
+
+
+# ============================================================
+# 上傳單一錄音
+# ============================================================
+
+def upload_audio_file(
+    *,
+    audio_path,
+    session_id,
     candidate_name,
     job_code,
-    session_id=None,
 ):
+
+    if not audio_file_exists(
+        audio_path
+    ):
+        return ""
+
+    local_path = Path(
+        audio_path
+    )
+
+    session_safe = (
+        safe_filename(
+            session_id
+        )
+    )
 
     candidate_safe = (
         safe_filename(
@@ -299,302 +312,238 @@ def find_or_create_interview_folder(
         )
     )
 
-    # --------------------------------------------------------
-    # 如果有 session_id
-    # 直接使用
-    # --------------------------------------------------------
-
-    if session_id:
-
-        folder_name = (
-            f"{session_id}_"
-            f"{candidate_safe}_"
-            f"{job_safe}"
-        )
-
-        folder = (
-            INTERVIEW_ROOT
-            /
-            folder_name
-        )
-
-        folder.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        return folder
-
-    # --------------------------------------------------------
-    # 嘗試找 voice_interview.py
-    # 已經建立好的資料夾
-    # --------------------------------------------------------
-
-    pattern = (
-        f"*_{candidate_safe}_{job_safe}"
-    )
-
-    folders = [
-        path
-
-        for path
-        in INTERVIEW_ROOT.glob(
-            pattern
-        )
-
-        if path.is_dir()
-    ]
-
-    if folders:
-
-        # 找最新一個
-        folders.sort(
-            key=lambda path:
-                path.stat().st_mtime,
-            reverse=True,
-        )
-
-        return folders[0]
-
-    # --------------------------------------------------------
-    # 找不到就建立新的
-    # --------------------------------------------------------
-
-    session_id = (
-        datetime.now()
-        .strftime(
-            "%Y%m%d_%H%M%S"
+    filename = (
+        safe_filename(
+            local_path.name
         )
     )
 
-    folder_name = (
-        f"{session_id}_"
-        f"{candidate_safe}_"
-        f"{job_safe}"
+    storage_path = (
+        f"{session_safe}/"
+        f"{candidate_safe}/"
+        f"{job_safe}/"
+        f"{filename}"
     )
 
-    folder = (
-        INTERVIEW_ROOT
-        /
-        folder_name
-    )
+    try:
 
-    folder.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+        with open(
+            local_path,
+            "rb",
+        ) as audio_file:
 
-    return folder
+            supabase.storage.from_(
+                SUPABASE_AUDIO_BUCKET
+            ).upload(
+
+                path=storage_path,
+
+                file=audio_file,
+
+                file_options={
+                    "content-type":
+                        "audio/wav",
+
+                    "cache-control":
+                        "3600",
+
+                    "upsert":
+                        "true",
+                },
+            )
+
+        print(
+            "✅ 錄音已上傳：",
+            storage_path,
+        )
+
+        return storage_path
+
+    except Exception as e:
+
+        print(
+            "❌ 錄音上傳失敗：",
+            audio_path,
+            e,
+        )
+
+        return ""
 
 
 # ============================================================
-# 儲存 JSON
+# 上傳整場面試錄音
 # ============================================================
 
-def save_json(
-    file_path,
-    data,
-):
-
-    file_path = Path(
-        file_path
-    )
-
-    file_path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    serializable_data = (
-        make_json_serializable(
-            data
-        )
-    )
-
-    with open(
-        file_path,
-        "w",
-        encoding="utf-8",
-    ) as file:
-
-        json.dump(
-            serializable_data,
-            file,
-            ensure_ascii=False,
-            indent=4,
-        )
-
-    return str(
-        file_path
-    )
-
-
-# ============================================================
-# 儲存面試紀錄
-#
-# interview.json
-# ============================================================
-
-def save_interview_data(
+def upload_interview_audio(
     *,
+    records,
+    session_id,
     candidate_name,
-    job_name,
     job_code,
-    interview_records,
-    session_id=None,
 ):
 
-    interview_folder = (
-        find_or_create_interview_folder(
-            candidate_name=(
-                candidate_name
-            ),
+    records_copy = deepcopy(
+        records
+        or
+        []
+    )
 
-            job_code=(
-                job_code
-            ),
+    for record in records_copy:
 
-            session_id=(
-                session_id
-            ),
+        # ----------------------------------------------------
+        # 主回答錄音
+        # ----------------------------------------------------
+
+        main_audio_path = (
+            record.get(
+                "main_audio_path",
+                "",
+            )
         )
-    )
 
-    payload = {
+        if main_audio_path:
 
-        "candidate_name":
-            candidate_name,
+            storage_path = (
+                upload_audio_file(
+                    audio_path=
+                        main_audio_path,
 
-        "job_name":
-            job_name,
+                    session_id=
+                        session_id,
 
-        "job_code":
-            job_code,
+                    candidate_name=
+                        candidate_name,
 
-        "interview_time":
-            datetime.now()
-            .isoformat(
-                timespec="seconds"
-            ),
+                    job_code=
+                        job_code,
+                )
+            )
 
-        "question_count":
-            len(
-                interview_records
-                or []
-            ),
+            record[
+                "main_audio_storage_path"
+            ] = (
+                storage_path
+            )
 
-        "status":
-            "completed",
+        else:
 
-        "records":
-            interview_records,
-    }
+            record[
+                "main_audio_storage_path"
+            ] = ""
 
-    file_path = (
-        interview_folder
-        /
-        "interview.json"
-    )
+        # ----------------------------------------------------
+        # 追問錄音
+        # ----------------------------------------------------
 
-    save_json(
-        file_path,
-        payload,
-    )
+        followups = (
+            record.get(
+                "followups",
+                [],
+            )
+            or
+            []
+        )
 
-    return {
-        "folder":
-            str(
-                interview_folder
-            ),
+        for followup in followups:
 
-        "interview_path":
-            str(
-                file_path
-            ),
-    }
+            followup_audio_path = (
+                followup.get(
+                    "audio_path",
+                    "",
+                )
+            )
+
+            if followup_audio_path:
+
+                storage_path = (
+                    upload_audio_file(
+                        audio_path=
+                            followup_audio_path,
+
+                        session_id=
+                            session_id,
+
+                        candidate_name=
+                            candidate_name,
+
+                        job_code=
+                            job_code,
+                    )
+                )
+
+                followup[
+                    "audio_storage_path"
+                ] = (
+                    storage_path
+                )
+
+            else:
+
+                followup[
+                    "audio_storage_path"
+                ] = ""
+
+    return records_copy
 
 
 # ============================================================
-# 儲存 AI 評分
-#
-# evaluation.json
+# 建立 Signed URL
 # ============================================================
 
-def save_evaluation_data(
-    *,
-    candidate_name,
-    job_name,
-    job_code,
-    evaluation_result,
-    session_id=None,
+def create_audio_signed_url(
+    storage_path,
+    expires_in=3600,
 ):
 
-    interview_folder = (
-        find_or_create_interview_folder(
-            candidate_name=(
-                candidate_name
-            ),
+    if not storage_path:
+        return ""
 
-            job_code=(
-                job_code
-            ),
+    try:
 
-            session_id=(
-                session_id
-            ),
+        result = (
+            supabase
+            .storage
+            .from_(
+                SUPABASE_AUDIO_BUCKET
+            )
+            .create_signed_url(
+                storage_path,
+                expires_in,
+            )
         )
-    )
 
-    payload = {
+        if isinstance(
+            result,
+            dict,
+        ):
 
-        "candidate_name":
-            candidate_name,
+            return (
+                result.get(
+                    "signedURL"
+                )
+                or
+                result.get(
+                    "signedUrl"
+                )
+                or
+                ""
+            )
 
-        "job_name":
-            job_name,
+        return ""
 
-        "job_code":
-            job_code,
+    except Exception as e:
 
-        "evaluation_time":
-            datetime.now()
-            .isoformat(
-                timespec="seconds"
-            ),
+        print(
+            "❌ Signed URL 建立失敗：",
+            storage_path,
+            e,
+        )
 
-        "evaluation":
-            evaluation_result,
-    }
-
-    file_path = (
-        interview_folder
-        /
-        "evaluation.json"
-    )
-
-    save_json(
-        file_path,
-        payload,
-    )
-
-    return {
-        "folder":
-            str(
-                interview_folder
-            ),
-
-        "evaluation_path":
-            str(
-                file_path
-            ),
-    }
+        return ""
 
 
 # ============================================================
-# 一次儲存整場面試
-#
-# 建議 candidate_app.py
-# 最後直接呼叫這個函式
+# 完整面試儲存
 # ============================================================
 
 def save_complete_interview(
@@ -607,23 +556,48 @@ def save_complete_interview(
     session_id=None,
 ):
 
+    if not session_id:
+
+        session_id = (
+            generate_session_id()
+        )
+
+    interview_records = (
+        make_json_serializable(
+            interview_records
+        )
+    )
+
+    evaluation_result = (
+        make_json_serializable(
+            evaluation_result
+        )
+    )
+
     # --------------------------------------------------------
-    # 先確認同一個 folder
+    # 先上傳錄音
     # --------------------------------------------------------
 
-    interview_folder = (
-        find_or_create_interview_folder(
-            candidate_name=(
-                candidate_name
-            ),
+    cloud_records = (
+        upload_interview_audio(
+            records=
+                interview_records,
 
-            job_code=(
-                job_code
-            ),
+            session_id=
+                session_id,
 
-            session_id=(
-                session_id
-            ),
+            candidate_name=
+                candidate_name,
+
+            job_code=
+                job_code,
+        )
+    )
+
+    now_iso = (
+        datetime.now()
+        .isoformat(
+            timespec="seconds"
         )
     )
 
@@ -642,35 +616,25 @@ def save_complete_interview(
         "job_code":
             job_code,
 
+        "session_id":
+            session_id,
+
         "interview_time":
-            datetime.now()
-            .isoformat(
-                timespec="seconds"
-            ),
+            now_iso,
 
         "question_count":
             len(
-                interview_records
-                or []
+                cloud_records
+                or
+                []
             ),
 
         "status":
             "completed",
 
         "records":
-            interview_records,
+            cloud_records,
     }
-
-    interview_path = (
-        interview_folder
-        /
-        "interview.json"
-    )
-
-    save_json(
-        interview_path,
-        interview_payload,
-    )
 
     # --------------------------------------------------------
     # Evaluation
@@ -687,34 +651,60 @@ def save_complete_interview(
         "job_code":
             job_code,
 
+        "session_id":
+            session_id,
+
         "evaluation_time":
-            datetime.now()
-            .isoformat(
-                timespec="seconds"
-            ),
+            now_iso,
 
         "evaluation":
             evaluation_result,
     }
 
-    evaluation_path = (
-        interview_folder
-        /
-        "evaluation.json"
-    )
-
-    save_json(
-        evaluation_path,
-        evaluation_payload,
-    )
-
     # --------------------------------------------------------
-    # Summary
-    #
-    # admin_app.py 之後可以先讀這個
+    # Overall Score
     # --------------------------------------------------------
 
-    summary_payload = {
+    if isinstance(
+        evaluation_result,
+        dict,
+    ):
+
+        overall_score = (
+            evaluation_result.get(
+                "overall_score",
+                0,
+            )
+        )
+
+        screening_result = (
+            evaluation_result.get(
+                "screening_result",
+                "",
+            )
+        )
+
+        red_flags = (
+            evaluation_result.get(
+                "red_flags",
+                [],
+            )
+        )
+
+    else:
+
+        overall_score = 0
+        screening_result = ""
+        red_flags = []
+
+    # --------------------------------------------------------
+    # Database Row
+    # --------------------------------------------------------
+
+    row = {
+
+        "session_id":
+            session_id,
 
         "candidate_name":
             candidate_name,
@@ -725,46 +715,62 @@ def save_complete_interview(
         "job_code":
             job_code,
 
+        "interview_time":
+            now_iso,
+
         "question_count":
             len(
-                interview_records
-                or []
+                cloud_records
+                or
+                []
             ),
 
         "status":
             "completed",
 
-        "folder":
-            str(
-                interview_folder
-            ),
+        "interview_data":
+            interview_payload,
 
-        "interview_file":
-            str(
-                interview_path
-            ),
+        "evaluation_data":
+            evaluation_payload,
 
-        "evaluation_file":
-            str(
-                evaluation_path
-            ),
+        "overall_score":
+            overall_score,
 
-        "saved_at":
-            datetime.now()
-            .isoformat(
-                timespec="seconds"
-            ),
+        "screening_result":
+            screening_result,
+
+        "red_flags":
+            red_flags,
     }
 
-    summary_path = (
-        interview_folder
-        /
-        "summary.json"
-    )
+    # --------------------------------------------------------
+    # Insert
+    # --------------------------------------------------------
 
-    save_json(
-        summary_path,
-        summary_payload,
+    try:
+
+        response = (
+            supabase
+            .table(
+                SUPABASE_TABLE
+            )
+            .insert(
+                row
+            )
+            .execute()
+        )
+
+    except Exception as e:
+
+        raise RuntimeError(
+            "❌ Supabase 面試資料儲存失敗："
+            f"{e}"
+        )
+
+    print(
+        "✅ 面試資料已儲存到 Supabase：",
+        session_id,
     )
 
     return {
@@ -772,147 +778,361 @@ def save_complete_interview(
         "success":
             True,
 
-        "folder":
-            str(
-                interview_folder
-            ),
+        "session_id":
+            session_id,
 
-        "interview_path":
-            str(
-                interview_path
-            ),
-
-        "evaluation_path":
-            str(
-                evaluation_path
-            ),
-
-        "summary_path":
-            str(
-                summary_path
+        "database_response":
+            make_json_serializable(
+                response.data
+                if hasattr(
+                    response,
+                    "data",
+                )
+                else
+                response
             ),
     }
 
 
 # ============================================================
-# 讀取單一 JSON
-# ============================================================
-
-def load_json(
-    file_path,
-):
-
-    file_path = Path(
-        file_path
-    )
-
-    if not file_path.exists():
-
-        return None
-
-    with open(
-        file_path,
-        "r",
-        encoding="utf-8",
-    ) as file:
-
-        return json.load(
-            file
-        )
-
-
-# ============================================================
-# 讀取所有面試資料夾
-#
-# 之後 admin_app.py 會使用
+# 讀取所有面試
 # ============================================================
 
 def list_interviews():
 
-    results = []
+    try:
 
-    if not (
-        INTERVIEW_ROOT.exists()
-    ):
+        response = (
+            supabase
+            .table(
+                SUPABASE_TABLE
+            )
+            .select(
+                "*"
+            )
+            .order(
+                "created_at",
+                desc=True,
+            )
+            .execute()
+        )
 
-        return results
+    except Exception as e:
 
-    folders = [
-        path
+        print(
+            "❌ Supabase 讀取面試列表失敗：",
+            e,
+        )
 
-        for path
-        in INTERVIEW_ROOT.iterdir()
+        return []
 
-        if path.is_dir()
-    ]
-
-    folders.sort(
-        key=lambda path:
-            path.stat().st_mtime,
-        reverse=True,
+    rows = (
+        response.data
+        or
+        []
     )
 
-    for folder in folders:
+    results = []
 
-        summary_path = (
-            folder
-            /
-            "summary.json"
-        )
+    for row in rows:
 
-        interview_path = (
-            folder
-            /
-            "interview.json"
-        )
-
-        evaluation_path = (
-            folder
-            /
-            "evaluation.json"
-        )
-
-        summary = load_json(
-            summary_path
-        )
-
-        if summary:
-
-            results.append(
-                summary
+        interview_data = (
+            row.get(
+                "interview_data",
+                {},
             )
+            or
+            {}
+        )
 
-        else:
-
-            results.append(
-                {
-                    "folder":
-                        str(
-                            folder
-                        ),
-
-                    "interview_file":
-                        (
-                            str(
-                                interview_path
-                            )
-                            if
-                            interview_path.exists()
-                            else
-                            ""
-                        ),
-
-                    "evaluation_file":
-                        (
-                            str(
-                                evaluation_path
-                            )
-                            if
-                            evaluation_path.exists()
-                            else
-                            ""
-                        ),
-                }
+        evaluation_data = (
+            row.get(
+                "evaluation_data",
+                {},
             )
+            or
+            {}
+        )
+
+        evaluation = (
+            evaluation_data.get(
+                "evaluation",
+                {},
+            )
+            or
+            {}
+        )
+
+        results.append(
+            {
+
+                "id":
+                    row.get(
+                        "id",
+                        "",
+                    ),
+
+                "session_id":
+                    row.get(
+                        "session_id",
+                        "",
+                    ),
+
+                "candidate_name":
+                    row.get(
+                        "candidate_name",
+                        "",
+                    ),
+
+                "job_name":
+                    row.get(
+                        "job_name",
+                        "",
+                    ),
+
+                "job_code":
+                    row.get(
+                        "job_code",
+                        "",
+                    ),
+
+                "question_count":
+                    row.get(
+                        "question_count",
+                        0,
+                    ),
+
+                "status":
+                    row.get(
+                        "status",
+                        "",
+                    ),
+
+                "saved_at":
+                    row.get(
+                        "created_at",
+                        "",
+                    ),
+
+                "overall_score":
+                    row.get(
+                        "overall_score",
+                        0,
+                    ),
+
+                "screening_result":
+                    row.get(
+                        "screening_result",
+                        "",
+                    ),
+
+                "red_flags":
+                    row.get(
+                        "red_flags",
+                        [],
+                    ),
+
+                "interview":
+                    interview_data,
+
+                "evaluation":
+                    evaluation,
+            }
+        )
 
     return results
+
+
+# ============================================================
+# 讀取單一 Session
+# ============================================================
+
+def get_interview_by_session(
+    session_id,
+):
+
+    if not session_id:
+        return None
+
+    try:
+
+        response = (
+            supabase
+            .table(
+                SUPABASE_TABLE
+            )
+            .select(
+                "*"
+            )
+            .eq(
+                "session_id",
+                session_id,
+            )
+            .limit(
+                1
+            )
+            .execute()
+        )
+
+    except Exception as e:
+
+        print(
+            "❌ 查詢面試資料失敗：",
+            e,
+        )
+
+        return None
+
+    rows = (
+        response.data
+        or
+        []
+    )
+
+    if not rows:
+        return None
+
+    return rows[0]
+
+
+# ============================================================
+# 下載私有 WAV bytes
+# ============================================================
+
+def download_audio_bytes(
+    storage_path,
+):
+
+    if not storage_path:
+        return None
+
+    try:
+
+        data = (
+            supabase
+            .storage
+            .from_(
+                SUPABASE_AUDIO_BUCKET
+            )
+            .download(
+                storage_path
+            )
+        )
+
+        return data
+
+    except Exception as e:
+
+        print(
+            "❌ 錄音下載失敗：",
+            storage_path,
+            e,
+        )
+
+        return None
+
+
+# ============================================================
+# 相容舊函式
+# ============================================================
+
+def save_interview_data(
+    *,
+    candidate_name,
+    job_name,
+    job_code,
+    interview_records,
+    session_id=None,
+):
+
+    return {
+        "success":
+            False,
+
+        "message":
+            "新版請使用 save_complete_interview()",
+    }
+
+
+def save_evaluation_data(
+    *,
+    candidate_name,
+    job_name,
+    job_code,
+    evaluation_result,
+    session_id=None,
+):
+
+    return {
+        "success":
+            False,
+
+        "message":
+            "新版請使用 save_complete_interview()",
+    }
+
+
+# ============================================================
+# 測試 Supabase 連線
+# ============================================================
+
+def test_supabase_connection():
+
+    print(
+        "===== Supabase 連線測試 ====="
+    )
+
+    print(
+        "URL：",
+        SUPABASE_URL,
+    )
+
+    print(
+        "Table：",
+        SUPABASE_TABLE,
+    )
+
+    print(
+        "Storage：",
+        SUPABASE_AUDIO_BUCKET,
+    )
+
+    try:
+
+        (
+            supabase
+            .table(
+                SUPABASE_TABLE
+            )
+            .select(
+                "id"
+            )
+            .limit(
+                1
+            )
+            .execute()
+        )
+
+        print(
+            "✅ Supabase Database 連線成功"
+        )
+
+        return True
+
+    except Exception as e:
+
+        print(
+            "❌ Supabase Database 連線失敗：",
+            e,
+        )
+
+        return False
+
+
+# ============================================================
+# 單獨執行測試
+# ============================================================
+
+if __name__ == "__main__":
+
+    test_supabase_connection()
