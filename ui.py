@@ -1,1237 +1,1833 @@
+import math
+
+import matplotlib.pyplot as plt
+import matplotlib.font_manager as fm
+import numpy as np
 import streamlit as st
 
 
 # ==================================================
-# 首頁
+# Matplotlib 中文字型設定
 # ==================================================
 
-def render_home_page(
-    job_options,
-    candidate_name,
-    manager_questions,
-    hr_questions,
-):
-    st.title(
-        "💼 台積電 AI 模擬面試系統"
-    )
+def setup_chinese_font():
+    """
+    自動尋找目前系統可用的中文字型。
 
-    st.write(
-        "請選擇你想應徵的台積電職缺。"
-    )
+    macOS 優先：
+    PingFang TC
+    PingFang HK
+    Heiti TC
 
-    st.write(
-        "面試將依序進行主管面試與 HR 面試，"
-        "完成兩個階段後再進行 AI 綜合評分。"
-    )
+    Windows / Linux 也提供備用字型。
+    """
 
-    st.divider()
+    preferred_fonts = [
+        "PingFang TC",
+        "PingFang HK",
+        "Heiti TC",
+        "Arial Unicode MS",
+        "Noto Sans CJK TC",
+        "Noto Sans TC",
+        "Microsoft JhengHei",
+        "Microsoft YaHei",
+    ]
 
-    # ------------------------------
-    # 基本資料
-    # ------------------------------
-
-    st.subheader(
-        "👤 基本資料"
-    )
-
-    name = st.text_input(
-        "姓名或暱稱",
-        value=candidate_name,
-        placeholder="例如：王小明",
-        help=(
-            "此名稱會儲存在面試紀錄中，"
-            "也會作為 Excel 評分報告的檔名。"
-        ),
-    )
-
-    # ------------------------------
-    # 職缺
-    # ------------------------------
-
-    st.subheader(
-        "💼 選擇應徵職缺"
-    )
-
-    if not job_options:
-        st.error(
-            "目前找不到任何可選擇的職缺。"
-        )
-
-        return {
-            "start": False,
-            "candidate_name": name,
-            "selected_job": None,
-        }
-
-    selected_job = st.selectbox(
-        "職缺",
-        list(
-            job_options.keys()
-        ),
-    )
-
-    st.info(
-        f"""
-目前選擇：
-
-**{selected_job}**
-
-面試流程：
-
-👨‍💼 主管面試：{manager_questions} 題
-
-↓
-
-🧑‍💼 HR 面試：{hr_questions} 題
-
-↓
-
-🤖 AI 綜合評分
-
-↓
-
-📊 Excel 評分報告
-"""
-    )
-
-    st.divider()
-
-    start = st.button(
-        "🚀 開始模擬面試",
-        type="primary",
-        use_container_width=True,
-    )
-
-    return {
-        "start": start,
-        "candidate_name": name,
-        "selected_job": selected_job,
+    available_fonts = {
+        font.name
+        for font in fm.fontManager.ttflist
     }
 
+    for font_name in preferred_fonts:
+
+        if font_name in available_fonts:
+
+            plt.rcParams[
+                "font.sans-serif"
+            ] = [
+                font_name
+            ]
+
+            plt.rcParams[
+                "axes.unicode_minus"
+            ] = False
+
+            return font_name
+
+    # 找不到中文字型時，
+    # 至少避免負號顯示錯誤
+    plt.rcParams[
+        "axes.unicode_minus"
+    ] = False
+
+    return None
+
+
+CHINESE_FONT = setup_chinese_font()
+
 
 # ==================================================
-# 面試頁標頭
+# 五大核心維度中文名稱
 # ==================================================
 
-def render_interview_header(
-    candidate_name,
-    job_name,
-    stage_name,
+CORE_DIMENSION_ZH = {
+    "Communication":
+        "溝通協作能力",
+
+    "Problem_Solving":
+        "問題解決能力",
+
+    "Learning_Potential":
+        "學習成長潛力",
+
+    "Motivation_Stability":
+        "工作動機與穩定性",
+
+    "Integrity_Culture":
+        "誠信當責與文化適配",
+}
+
+
+# ==================================================
+# 雷達圖短名稱
+# ==================================================
+
+CORE_DIMENSION_SHORT_ZH = {
+    "Communication":
+        "溝通協作",
+
+    "Problem_Solving":
+        "問題解決",
+
+    "Learning_Potential":
+        "學習潛力",
+
+    "Motivation_Stability":
+        "動機穩定",
+
+    "Integrity_Culture":
+        "誠信文化",
+}
+
+
+# ==================================================
+# 通用工具
+# ==================================================
+
+def safe_float(
+    value,
+    default=0.0,
 ):
-    st.title(
-        "🎤 台積電 AI 模擬面試"
-    )
+    """
+    安全將內容轉成 float。
+    """
 
-    col1, col2, col3 = st.columns(3)
+    try:
 
-    with col1:
-        st.info(
-            f"👤 面試者\n\n"
-            f"**{candidate_name}**"
+        value = float(
+            value
         )
 
-    with col2:
-        st.info(
-            f"💼 應徵職缺\n\n"
-            f"**{job_name}**"
-        )
+        if math.isnan(
+            value
+        ):
 
-    with col3:
-        st.info(
-            f"📋 面試階段\n\n"
-            f"**{stage_name}**"
-        )
+            return default
 
-    st.divider()
+        return value
+
+    except Exception:
+
+        return default
 
 
-# ==================================================
-# 主問題介面
-# ==================================================
-
-def render_main_question(
-    stage_name,
-    question_index,
-    total_questions,
-    question_type,
-    category,
-    skill,
-    question_text,
-    key_prefix,
+def clamp_score(
+    value,
+    minimum=0,
+    maximum=100,
 ):
-    progress = (
-        (question_index + 1)
-        /
-        total_questions
+    """
+    將分數限制在指定範圍。
+    """
+
+    value = safe_float(
+        value
     )
 
-    st.progress(
-        progress
-    )
-
-    st.caption(
-        f"{stage_name}｜"
-        f"第 {question_index + 1} / "
-        f"{total_questions} 題"
-    )
-
-    st.caption(
-        f"題型：{question_type} ｜ "
-        f"面向：{category} ｜ "
-        f"技能：{skill}"
-    )
-
-    st.markdown(
-        "### ❓ 主問題"
-    )
-
-    st.subheader(
-        question_text
-    )
-
-    answer = st.text_area(
-        "請輸入你的回答",
-        height=220,
-        key=(
-            f"main_{key_prefix}"
-        ),
-        placeholder=(
-            "請盡量使用具體經驗回答，"
-            "包含情境、自己的行動、結果與反思。"
-        ),
-    )
-
-    st.caption(
-        "💡 建議：不要只寫結論，"
-        "盡量說明你當時遇到什麼問題、"
-        "你怎麼處理，以及最後結果。"
-    )
-
-    col1, col2 = st.columns(
-        [4, 1]
-    )
-
-    with col1:
-        submit = st.button(
-            "送出主問題回答",
-            type="primary",
-            use_container_width=True,
-            key=(
-                f"submit_main_"
-                f"{key_prefix}"
-            ),
-        )
-
-    with col2:
-        back_home = st.button(
-            "返回首頁",
-            use_container_width=True,
-            key=(
-                f"home_main_"
-                f"{key_prefix}"
-            ),
-        )
-
-    return {
-        "submit": submit,
-        "answer": answer,
-        "back_home": back_home,
-    }
-
-
-# ==================================================
-# AI 動態追問介面
-# ==================================================
-
-def render_followup_question(
-    original_question,
-    main_answer,
-    followup_question,
-    followup_number,
-    max_followups,
-    key_prefix,
-):
-    st.markdown(
-        "### 📌 原始主問題"
-    )
-
-    st.write(
-        original_question
-    )
-
-    st.markdown(
-        "**你的主回答：**"
-    )
-
-    st.info(
-        main_answer
-    )
-
-    st.divider()
-
-    st.markdown(
-        f"### 🔎 AI 動態追問 "
-        f"{followup_number} / "
-        f"{max_followups}"
-    )
-
-    st.caption(
-        "AI 判斷目前還有影響能力判斷的資訊不足，"
-        "因此進一步追問。"
-    )
-
-    st.subheader(
-        followup_question
-    )
-
-    answer = st.text_area(
-        "請回答追問題目",
-        height=180,
-        key=(
-            f"followup_{key_prefix}"
-        ),
-        placeholder=(
-            "請補充更具體的細節。"
+    return max(
+        minimum,
+        min(
+            value,
+            maximum,
         ),
     )
 
-    col1, col2 = st.columns(
-        [4, 1]
-    )
-
-    with col1:
-        submit = st.button(
-            "送出追問回答",
-            type="primary",
-            use_container_width=True,
-            key=(
-                f"submit_followup_"
-                f"{key_prefix}"
-            ),
-        )
-
-    with col2:
-        back_home = st.button(
-            "返回首頁",
-            use_container_width=True,
-            key=(
-                f"home_followup_"
-                f"{key_prefix}"
-            ),
-        )
-
-    return {
-        "submit": submit,
-        "answer": answer,
-        "back_home": back_home,
-    }
-
 
 # ==================================================
-# Manager → HR 轉場頁
+# 結果頁標頭
 # ==================================================
 
-def render_stage_transition_page(
-    job_name,
-    manager_answer_count,
-    manager_question_count,
-    hr_question_count,
-):
-    st.title(
-        "✅ 主管面試完成"
-    )
-
-    st.success(
-        "你已完成主管面試階段。"
-    )
-
-    st.write(
-        f"應徵職缺："
-        f"**{job_name}**"
-    )
-
-    st.write(
-        f"主管面試完成："
-        f"**{manager_answer_count} / "
-        f"{manager_question_count} 題**"
-    )
-
-    st.divider()
-
-    st.subheader(
-        "🧑‍💼 下一階段：HR 面試"
-    )
-
-    st.write(
-        f"接下來將進行 "
-        f"**{hr_question_count} 題 HR 面試**。"
-    )
-
-    st.info(
-        "HR 面試會較著重：工作動機、"
-        "溝通合作、文化契合與發展潛力。"
-    )
-
-    continue_button = st.button(
-        "進入 HR 面試",
-        type="primary",
-        use_container_width=True,
-    )
-
-    return {
-        "continue": continue_button,
-    }
-
-
-# ==================================================
-# 評分頁標頭
-# ==================================================
-
-def render_evaluation_header(
+def render_result_header(
     candidate_name,
     job_name,
-    manager_count,
-    hr_count,
+    evaluation,
 ):
+    """
+    顯示：
+    候選人
+    應徵職缺
+    整體分數
+    初篩結果
+    """
+
     st.title(
-        "📊 台積電 AI 模擬面試結果"
+        "📊 AI 輔助人才初篩結果"
     )
 
-    st.success(
-        "主管面試與 HR 面試皆已完成。"
+    st.caption(
+        "本結果由完整主問題、候選人回答"
+        "與 AI 動態追問內容綜合分析產生。"
+    )
+
+    st.divider()
+
+    overall_score = clamp_score(
+        evaluation.get(
+            "overall_score",
+            0,
+        )
+    )
+
+    screening_result = str(
+        evaluation.get(
+            "screening_result",
+            "尚未產生",
+        )
+        or
+        "尚未產生"
     )
 
     col1, col2, col3, col4 = (
-        st.columns(4)
+        st.columns(
+            [
+                1.2,
+                1.6,
+                1,
+                1.2,
+            ]
+        )
     )
+
+    # ----------------------------------------------
+    # 候選人
+    # ----------------------------------------------
 
     with col1:
+
         st.metric(
-            "面試者",
-            candidate_name,
+            "👤 候選人",
+            candidate_name
+            or
+            "未填寫",
         )
+
+    # ----------------------------------------------
+    # 職缺
+    # ----------------------------------------------
 
     with col2:
+
         st.metric(
-            "應徵職缺",
-            job_name,
+            "💼 應徵職缺",
+            job_name
+            or
+            "未選擇",
         )
+
+    # ----------------------------------------------
+    # 整體分數
+    # ----------------------------------------------
 
     with col3:
+
         st.metric(
-            "主管題數",
-            manager_count,
+            "🎯 整體分數",
+            f"{overall_score:.1f}",
         )
+
+    # ----------------------------------------------
+    # 初篩結果
+    # ----------------------------------------------
 
     with col4:
+
         st.metric(
-            "HR 題數",
-            hr_count,
+            "📋 初篩結果",
+            screening_result,
         )
 
-    st.divider()
+    # ----------------------------------------------
+    # 初篩結果提示
+    # ----------------------------------------------
 
-
-# ==================================================
-# 開始 AI 評分
-# ==================================================
-
-def render_ai_start_section():
-    st.subheader(
-        "🤖 AI 綜合評分"
-    )
-
-    st.write(
-        "系統將分析主管面試與 HR 面試的"
-        "完整主問題、主回答及 AI 動態追問紀錄。"
-    )
-
-    st.info(
-        "AI 評分會參考題目能力面向、"
-        "Target Skill、Expected Keywords、"
-        "Red Flags 與應徵者實際回答。"
-    )
-
-    start_ai = st.button(
-        "🤖 開始 AI 評分",
-        type="primary",
-        use_container_width=True,
-    )
-
-    return {
-        "start_ai": start_ai,
-    }
-
-
-# ==================================================
-# 面試完整紀錄
-# ==================================================
-
-def render_answer_records(
-    title,
-    records,
-):
-    with st.expander(
-        f"📖 查看 {title}完整紀錄"
+    if (
+        screening_result
+        ==
+        "高度符合"
     ):
-        if not records:
-            st.warning(
-                "目前沒有面試紀錄。"
-            )
-            return
 
-        for i, item in enumerate(
-            records,
-            start=1,
-        ):
-            st.markdown(
-                f"### 第 {i} 題"
-            )
+        st.success(
+            "✅ 綜合評估結果：高度符合"
+        )
 
-            st.caption(
-                f"面向："
-                f"{item.get('category', '')} ｜ "
-                f"題型："
-                f"{item.get('question_type', '')} ｜ "
-                f"技能："
-                f"{item.get('skill', '')}"
-            )
+    elif (
+        screening_result
+        ==
+        "符合"
+    ):
 
-            st.markdown(
-                "#### ❓ 主問題"
-            )
+        st.success(
+            "✅ 綜合評估結果：符合"
+        )
 
-            st.write(
-                item.get(
-                    "question",
-                    "",
-                )
-            )
+    elif (
+        screening_result
+        ==
+        "建議人工複核"
+    ):
 
-            st.markdown(
-                "#### 💬 主回答"
-            )
-
-            st.write(
-                item.get(
-                    "main_answer",
-                    "",
-                )
-            )
-
-            followups = (
-                item.get(
-                    "followups",
-                    [],
-                )
-                or
-                []
-            )
-
-            if followups:
-                st.markdown(
-                    "#### 🔎 AI 動態追問"
-                )
-
-                for j, followup in enumerate(
-                    followups,
-                    start=1,
-                ):
-                    st.markdown(
-                        f"**追問 {j}**"
-                    )
-
-                    st.write(
-                        followup.get(
-                            "question",
-                            "",
-                        )
-                    )
-
-                    st.markdown(
-                        "**回答：**"
-                    )
-
-                    st.write(
-                        followup.get(
-                            "answer",
-                            "",
-                        )
-                    )
-
-                    reason = (
-                        followup.get(
-                            "reason",
-                            "",
-                        )
-                    )
-
-                    if reason:
-                        st.caption(
-                            f"AI 追問原因："
-                            f"{reason}"
-                        )
-
-            st.divider()
-
-
-# ==================================================
-# 權重
-# ==================================================
-
-def render_weight_summary(
-    title,
-    weight_row,
-    safe_float,
-):
-    st.markdown(
-        f"### {title}"
-    )
-
-    if weight_row is None:
         st.warning(
-            "沒有找到此階段的權重資料。"
-        )
-        return
-
-    col1, col2, col3, col4, col5 = (
-        st.columns(5)
-    )
-
-    with col1:
-        st.metric(
-            "Hard Skills",
-            f"{safe_float(weight_row['Weight_Hard_Skills']) * 100:.0f}%",
+            "⚠️ 綜合評估結果："
+            "建議由 HR 進一步人工複核"
         )
 
-    with col2:
-        st.metric(
-            "Soft Skills",
-            f"{safe_float(weight_row['Weight_Soft_Skills']) * 100:.0f}%",
+    elif (
+        screening_result
+        ==
+        "適配度偏低"
+    ):
+
+        st.warning(
+            "⚠️ 綜合評估結果："
+            "目前職務適配度偏低"
         )
 
-    with col3:
-        st.metric(
-            "Motivation",
-            f"{safe_float(weight_row['Weight_Motivation']) * 100:.0f}%",
-        )
+    else:
 
-    with col4:
-        st.metric(
-            "Culture Fit",
-            f"{safe_float(weight_row['Weight_Culture_Fit']) * 100:.0f}%",
-        )
-
-    with col5:
-        st.metric(
-            "Potential",
-            f"{safe_float(weight_row['Weight_Potential']) * 100:.0f}%",
+        st.info(
+            f"目前評估結果："
+            f"{screening_result}"
         )
 
     st.caption(
-        f"通過門檻："
-        f"{safe_float(weight_row['Passing_Score']):.0f} 分"
+        "此結果僅作為 HR 初步篩選與決策輔助，"
+        "不代表最終錄取或不錄取結果。"
     )
 
+    st.divider()
+
 
 # ==================================================
-# AI 單階段評分
+# 建立雷達圖
 # ==================================================
 
-def render_ai_evaluation(
-    title,
-    evaluation,
-    weighted_score,
-    passing_score,
+def create_radar_chart(
+    core_dimensions,
 ):
-    st.subheader(
-        title
-    )
+    """
+    建立五大核心維度雷達圖。
+    """
 
-    score_items = [
-        (
-            "🛠 Hard Skills",
-            "hard_skills",
-        ),
-        (
-            "🤝 Soft Skills",
-            "soft_skills",
-        ),
-        (
-            "🔥 Motivation",
-            "motivation",
-        ),
-        (
-            "🏢 Culture Fit",
-            "culture_fit",
-        ),
-        (
-            "🚀 Potential",
-            "potential",
-        ),
+    dimension_order = [
+        "Communication",
+        "Problem_Solving",
+        "Learning_Potential",
+        "Motivation_Stability",
+        "Integrity_Culture",
     ]
 
-    for display_name, key in score_items:
-        item = (
-            evaluation.get(
-                key,
-                {},
-            )
-            or
-            {}
-        )
+    # ----------------------------------------------
+    # 雷達圖只顯示短名稱
+    # 避免中文字太長擠在一起
+    # ----------------------------------------------
 
-        score = int(
-            item.get(
-                "score",
+    labels = [
+        CORE_DIMENSION_SHORT_ZH[
+            key
+        ]
+        for key
+        in dimension_order
+    ]
+
+    # ----------------------------------------------
+    # 取得分數
+    # ----------------------------------------------
+
+    values = [
+        clamp_score(
+            core_dimensions.get(
+                key,
                 0,
             )
         )
+        for key
+        in dimension_order
+    ]
 
-        reason = (
-            item.get(
-                "reason",
-                "",
+    # ----------------------------------------------
+    # 封閉多邊形
+    # ----------------------------------------------
+
+    values_closed = (
+        values
+        +
+        [
+            values[0]
+        ]
+    )
+
+    angles = (
+        np.linspace(
+            0,
+            2 * np.pi,
+            len(
+                labels
+            ),
+            endpoint=False,
+        )
+        .tolist()
+    )
+
+    angles_closed = (
+        angles
+        +
+        [
+            angles[0]
+        ]
+    )
+
+    # ----------------------------------------------
+    # 建立圖
+    # ----------------------------------------------
+
+    fig, ax = plt.subplots(
+        figsize=(
+            7,
+            7,
+        ),
+        subplot_kw={
+            "polar":
+                True
+        },
+    )
+
+    # 第一個維度從正上方開始
+    ax.set_theta_offset(
+        np.pi
+        /
+        2
+    )
+
+    # 順時針
+    ax.set_theta_direction(
+        -1
+    )
+
+    # ----------------------------------------------
+    # 雷達線
+    # ----------------------------------------------
+
+    ax.plot(
+        angles_closed,
+        values_closed,
+        linewidth=2.5,
+    )
+
+    # ----------------------------------------------
+    # 填滿
+    # ----------------------------------------------
+
+    ax.fill(
+        angles_closed,
+        values_closed,
+        alpha=0.18,
+    )
+
+    # ----------------------------------------------
+    # 五個維度文字
+    # ----------------------------------------------
+
+    ax.set_xticks(
+        angles
+    )
+
+    ax.set_xticklabels(
+        labels,
+        fontsize=12,
+        fontfamily=(
+            CHINESE_FONT
+            if CHINESE_FONT
+            else None
+        ),
+    )
+
+    # ----------------------------------------------
+    # 分數範圍
+    # ----------------------------------------------
+
+    ax.set_ylim(
+        0,
+        100,
+    )
+
+    ax.set_yticks(
+        [
+            20,
+            40,
+            60,
+            80,
+            100,
+        ]
+    )
+
+    ax.set_yticklabels(
+        [
+            "20",
+            "40",
+            "60",
+            "80",
+            "100",
+        ],
+        fontsize=9,
+    )
+
+    # ----------------------------------------------
+    # 圖表標題
+    # ----------------------------------------------
+
+    ax.set_title(
+        (
+            "求職者五大核心維度模型雷達圖"
+        ),
+        fontsize=16,
+        pad=35,
+        fontfamily=(
+            CHINESE_FONT
+            if CHINESE_FONT
+            else None
+        ),
+    )
+
+    # ----------------------------------------------
+    # 在節點旁標分數
+    # ----------------------------------------------
+
+    for angle, value in zip(
+        angles,
+        values,
+    ):
+
+        # 不要超過最外圈太多
+        text_radius = min(
+            value + 7,
+            97,
+        )
+
+        ax.text(
+            angle,
+            text_radius,
+            f"{value:.0f}",
+            horizontalalignment=(
+                "center"
+            ),
+            verticalalignment=(
+                "center"
+            ),
+            fontsize=10,
+        )
+
+    fig.tight_layout()
+
+    return fig
+
+
+# ==================================================
+# 五大核心維度
+# ==================================================
+
+def render_core_dimensions(
+    evaluation,
+):
+    """
+    顯示：
+    雷達圖
+    五大核心維度分數
+    """
+
+    st.subheader(
+        "🕸️ 求職者五大核心維度模型"
+    )
+
+    st.caption(
+        "用於綜合評估候選人之軟實力、"
+        "核心特質與職務適配性"
+    )
+
+    core_dimensions = (
+        evaluation.get(
+            "core_dimensions",
+            {},
+        )
+        or
+        {}
+    )
+
+    # ==================================================
+    # 雷達圖
+    # ==================================================
+
+    fig = (
+        create_radar_chart(
+            core_dimensions
+        )
+    )
+
+    left, center, right = (
+        st.columns(
+            [
+                1,
+                2.3,
+                1,
+            ]
+        )
+    )
+
+    with center:
+
+        st.pyplot(
+            fig,
+            use_container_width=True,
+        )
+
+    plt.close(
+        fig
+    )
+
+    st.divider()
+
+    # ==================================================
+    # 五大維度分數
+    # ==================================================
+
+    dimension_order = [
+        "Communication",
+        "Problem_Solving",
+        "Learning_Potential",
+        "Motivation_Stability",
+        "Integrity_Culture",
+    ]
+
+    columns = (
+        st.columns(
+            5
+        )
+    )
+
+    for column, dimension in zip(
+        columns,
+        dimension_order,
+    ):
+
+        score = (
+            clamp_score(
+                core_dimensions.get(
+                    dimension,
+                    0,
+                )
             )
         )
 
-        st.markdown(
-            f"#### {display_name}："
-            f"{score} / 100"
-        )
+        with column:
 
-        st.progress(
-            max(
-                0.0,
-                min(
-                    score / 100,
-                    1.0,
+            st.metric(
+                CORE_DIMENSION_ZH.get(
+                    dimension,
+                    dimension,
                 ),
-            )
-        )
-
-        if reason:
-            st.caption(
-                reason
+                f"{score:.0f}",
             )
 
     st.divider()
 
-    # ------------------------------
-    # 階段總分
-    # ------------------------------
 
-    col1, col2, col3 = (
-        st.columns(3)
-    )
+# ==================================================
+# 整體優勢與改善
+# ==================================================
 
-    with col1:
-        st.metric(
-            "階段加權分數",
-            f"{weighted_score:.1f}",
-        )
-
-    with col2:
-        st.metric(
-            "通過門檻",
-            f"{passing_score:.0f}",
-        )
-
-    with col3:
-        st.metric(
-            "模擬結果",
-            (
-                "✅ 達到門檻"
-                if weighted_score
-                >= passing_score
-                else
-                "⚠️ 未達門檻"
-            ),
-        )
-
-    # ------------------------------
-    # 優勢
-    # ------------------------------
-
-    st.markdown(
-        "### ✅ 優勢"
-    )
+def render_strengths_and_improvements(
+    evaluation,
+):
+    """
+    顯示：
+    主要優勢
+    建議後續確認
+    """
 
     strengths = (
         evaluation.get(
-            "strengths",
+            "overall_strengths",
             [],
         )
         or
         []
-    )
-
-    if strengths:
-        for item in strengths:
-            st.write(
-                f"• {item}"
-            )
-    else:
-        st.info(
-            "AI 目前沒有產生明確的優勢項目。"
-        )
-
-    # ------------------------------
-    # 改善
-    # ------------------------------
-
-    st.markdown(
-        "### ⚠️ 待改善與改善建議"
     )
 
     improvements = (
         evaluation.get(
-            "improvements",
+            "overall_improvements",
             [],
         )
         or
         []
     )
 
-    if improvements:
-        for i, item in enumerate(
-            improvements,
-            start=1,
+    col1, col2 = (
+        st.columns(
+            2
+        )
+    )
+
+    # ==================================================
+    # 主要優勢
+    # ==================================================
+
+    with col1:
+
+        st.subheader(
+            "✅ 主要優勢"
+        )
+
+        if strengths:
+
+            for item in strengths:
+
+                st.success(
+                    str(
+                        item
+                    )
+                )
+
+        else:
+
+            st.info(
+                "目前沒有產生明確的優勢項目。"
+            )
+
+    # ==================================================
+    # 建議改善
+    # ==================================================
+
+    with col2:
+
+        st.subheader(
+            "💡 建議後續確認"
+        )
+
+        if improvements:
+
+            for item in improvements:
+
+                st.warning(
+                    str(
+                        item
+                    )
+                )
+
+        else:
+
+            st.info(
+                "目前沒有需要特別確認的改善項目。"
+            )
+
+    st.divider()
+
+
+# ==================================================
+# Red Flag
+# ==================================================
+
+def render_red_flags(
+    evaluation,
+):
+    """
+    顯示整場面試 Red Flag。
+    """
+
+    st.subheader(
+        "🚩 Red Flag 風險檢查"
+    )
+
+    red_flags = (
+        evaluation.get(
+            "red_flags",
+            [],
+        )
+        or
+        []
+    )
+
+    # ==================================================
+    # 沒有 Red Flag
+    # ==================================================
+
+    if not red_flags:
+
+        st.success(
+            "✅ 本次面試未偵測到重大 Red Flag。"
+        )
+
+        st.caption(
+            "Red Flag 主要檢查誠信、隱瞞資料、"
+            "違反重大 SOP、刻意造假、"
+            "資訊安全等高風險行為。"
+        )
+
+        st.divider()
+
+        return
+
+    # ==================================================
+    # 有 Red Flag
+    # ==================================================
+
+    for index, item in enumerate(
+        red_flags,
+        start=1,
+    ):
+
+        # ----------------------------------------------
+        # 如果 AI 回傳純文字
+        # ----------------------------------------------
+
+        if isinstance(
+            item,
+            str,
         ):
-            item = item or {}
 
-            with st.container(
-                border=True
-            ):
-                st.markdown(
-                    f"#### 改善重點 {i}"
-                )
+            st.error(
+                f"{index}. {item}"
+            )
 
-                st.markdown(
-                    "**❌ 目前問題**"
-                )
+            continue
+
+        # ----------------------------------------------
+        # 非 dict
+        # ----------------------------------------------
+
+        if not isinstance(
+            item,
+            dict,
+        ):
+
+            st.error(
+                f"{index}. "
+                f"{str(item)}"
+            )
+
+            continue
+
+        level = str(
+            item.get(
+                "level",
+                item.get(
+                    "red_flag_level",
+                    "",
+                ),
+            )
+            or
+            ""
+        )
+
+        reason = str(
+            item.get(
+                "reason",
+                item.get(
+                    "red_flag_reason",
+                    "",
+                ),
+            )
+            or
+            ""
+        )
+
+        question = str(
+            item.get(
+                "question",
+                "",
+            )
+            or
+            ""
+        )
+
+        with st.container(
+            border=True
+        ):
+
+            st.markdown(
+                f"### 🚨 Red Flag {index}"
+            )
+
+            if level:
 
                 st.write(
-                    item.get(
-                        "problem",
-                        "",
-                    )
-                    or
-                    "未提供。"
+                    f"**等級：** "
+                    f"{level}"
                 )
 
-                st.markdown(
-                    "**🔍 判斷依據**"
-                )
+            if question:
 
                 st.write(
-                    item.get(
-                        "evidence",
-                        "",
-                    )
-                    or
-                    "未提供。"
+                    f"**相關題目：** "
+                    f"{question}"
                 )
 
-                st.markdown(
-                    "**⚠️ 為什麼重要**"
-                )
+            if reason:
 
                 st.write(
-                    item.get(
-                        "why_it_matters",
-                        "",
-                    )
-                    or
-                    "未提供。"
+                    f"**判斷原因：** "
+                    f"{reason}"
                 )
 
-                st.markdown(
-                    "**💡 建議怎麼改善**"
-                )
+    st.divider()
 
-                st.write(
-                    item.get(
-                        "how_to_improve",
-                        "",
-                    )
-                    or
-                    "未提供。"
-                )
+
+# ==================================================
+# HR 綜合摘要
+# ==================================================
+
+def render_hr_summary(
+    evaluation,
+):
+    """
+    顯示給 HR 的整體摘要。
+    """
+
+    st.subheader(
+        "🧠 HR 綜合摘要"
+    )
+
+    hr_summary = str(
+        evaluation.get(
+            "hr_summary",
+            "",
+        )
+        or
+        ""
+    ).strip()
+
+    if hr_summary:
+
+        st.info(
+            hr_summary
+        )
 
     else:
+
         st.info(
-            "AI 目前沒有產生明確的改善項目。"
+            "目前沒有產生 HR 綜合摘要。"
         )
 
-    # ------------------------------
-    # 逐題診斷
-    # ------------------------------
+    st.divider()
 
-    st.markdown(
-        "### 🔍 每題回答診斷"
+
+# ==================================================
+# 分數進度條
+# ==================================================
+
+def render_score_bar(
+    label,
+    score,
+    maximum,
+    reason="",
+):
+    """
+    顯示某一評分項目的：
+    分數
+    進度條
+    理由
+    """
+
+    score = (
+        safe_float(
+            score
+        )
     )
 
-    question_diagnosis = (
+    score = max(
+        0,
+        min(
+            score,
+            maximum,
+        ),
+    )
+
+    st.markdown(
+        f"**{label}："
+        f"{score:.0f} / {maximum}**"
+    )
+
+    progress = (
+        score
+        /
+        maximum
+        if maximum
+        else
+        0
+    )
+
+    st.progress(
+        max(
+            0.0,
+            min(
+                progress,
+                1.0,
+            ),
+        )
+    )
+
+    if reason:
+
+        st.caption(
+            reason
+        )
+
+
+# ==================================================
+# 每題詳細評分
+# ==================================================
+
+def render_question_scores(
+    evaluation,
+):
+    """
+    顯示每題：
+    Expected Keywords 25
+    Question Type 40
+    Target Skill 35
+    Red Flag
+    Final Score
+    """
+
+    st.subheader(
+        "📋 每題詳細評分"
+    )
+
+    st.caption(
+        "每題基礎分數為："
+        "Expected Keywords 25 分 "
+        "+ Question Type 40 分 "
+        "+ Target Skill 35 分；"
+        "若偵測到 Red Flag，"
+        "再依規則進行扣分。"
+    )
+
+    question_scores = (
         evaluation.get(
-            "question_diagnosis",
+            "question_scores",
             [],
         )
         or
         []
     )
 
-    if question_diagnosis:
-        for item in question_diagnosis:
-            item = item or {}
+    # ==================================================
+    # 尚無逐題資料
+    # ==================================================
 
-            question_number = (
-                item.get(
-                    "question_number",
-                    "",
-                )
+    if not question_scores:
+
+        st.warning(
+            "目前沒有逐題評分資料。"
+        )
+
+        st.divider()
+
+        return
+
+    # ==================================================
+    # 每一題
+    # ==================================================
+
+    for index, item in enumerate(
+        question_scores,
+        start=1,
+    ):
+
+        if not isinstance(
+            item,
+            dict,
+        ):
+
+            continue
+
+        question_number = (
+            item.get(
+                "question_number",
+                index,
             )
+        )
 
-            question = (
-                item.get(
-                    "question",
-                    "",
-                )
+        question = str(
+            item.get(
+                "question",
+                "",
             )
+            or
+            ""
+        )
 
-            completeness = int(
+        question_type = str(
+            item.get(
+                "question_type",
+                "",
+            )
+            or
+            ""
+        )
+
+        core_dimension = str(
+            item.get(
+                "core_dimension",
+                "",
+            )
+            or
+            ""
+        )
+
+        target_skill = str(
+            item.get(
+                "target_skill",
+                "",
+            )
+            or
+            ""
+        )
+
+        dimension_zh = (
+            CORE_DIMENSION_ZH.get(
+                core_dimension,
+                core_dimension,
+            )
+        )
+
+        raw_score = (
+            clamp_score(
                 item.get(
-                    "completeness_score",
+                    "raw_score",
                     0,
                 )
             )
+        )
 
-            missing_points = (
+        final_score = (
+            clamp_score(
                 item.get(
-                    "missing_points",
+                    "final_score",
+                    raw_score,
+                )
+            )
+        )
+
+        red_flag_level = str(
+            item.get(
+                "red_flag_level",
+                "None",
+            )
+            or
+            "None"
+        )
+
+        red_flag_penalty = (
+            safe_float(
+                item.get(
+                    "red_flag_penalty",
+                    0,
+                )
+            )
+        )
+
+        # ----------------------------------------------
+        # Expander 標題
+        # ----------------------------------------------
+
+        expander_title = (
+            f"第 {question_number} 題"
+            f"｜{dimension_zh}"
+            f"｜最終 {final_score:.0f} 分"
+        )
+
+        with st.expander(
+            expander_title,
+            expanded=False,
+        ):
+
+            # ==================================================
+            # 題目
+            # ==================================================
+
+            st.markdown(
+                "### ❓ 題目"
+            )
+
+            st.write(
+                question
+            )
+
+            st.caption(
+                f"題型："
+                f"{question_type}"
+                f" ｜ "
+                f"核心維度："
+                f"{dimension_zh}"
+                f" ｜ "
+                f"Target Skill："
+                f"{target_skill}"
+            )
+
+            st.divider()
+
+            # ==================================================
+            # 三大分數
+            # ==================================================
+
+            col1, col2, col3 = (
+                st.columns(
+                    3
+                )
+            )
+
+            with col1:
+
+                st.metric(
+                    "Expected Keywords",
+                    (
+                        f"{safe_float(item.get('keyword_score', 0)):.0f}"
+                        " / 25"
+                    ),
+                )
+
+            with col2:
+
+                st.metric(
+                    "Question Type",
+                    (
+                        f"{safe_float(item.get('question_type_score', 0)):.0f}"
+                        " / 40"
+                    ),
+                )
+
+            with col3:
+
+                st.metric(
+                    "Target Skill",
+                    (
+                        f"{safe_float(item.get('target_skill_score', 0)):.0f}"
+                        " / 35"
+                    ),
+                )
+
+            st.divider()
+
+            # ==================================================
+            # 詳細分數
+            # ==================================================
+
+            render_score_bar(
+                label="Expected Keywords",
+                score=item.get(
+                    "keyword_score",
+                    0,
+                ),
+                maximum=25,
+                reason=str(
+                    item.get(
+                        "keyword_reason",
+                        "",
+                    )
+                    or
+                    ""
+                ),
+            )
+
+            render_score_bar(
+                label="Question Type",
+                score=item.get(
+                    "question_type_score",
+                    0,
+                ),
+                maximum=40,
+                reason=str(
+                    item.get(
+                        "question_type_reason",
+                        "",
+                    )
+                    or
+                    ""
+                ),
+            )
+
+            render_score_bar(
+                label="Target Skill",
+                score=item.get(
+                    "target_skill_score",
+                    0,
+                ),
+                maximum=35,
+                reason=str(
+                    item.get(
+                        "target_skill_reason",
+                        "",
+                    )
+                    or
+                    ""
+                ),
+            )
+
+            st.divider()
+
+            # ==================================================
+            # Raw / Red Flag / Final
+            # ==================================================
+
+            score_col1, score_col2, score_col3 = (
+                st.columns(
+                    3
+                )
+            )
+
+            with score_col1:
+
+                st.metric(
+                    "基礎分數",
+                    f"{raw_score:.0f}",
+                )
+
+            with score_col2:
+
+                if (
+                    red_flag_level.lower()
+                    ==
+                    "none"
+                ):
+
+                    st.metric(
+                        "Red Flag",
+                        "無",
+                    )
+
+                else:
+
+                    st.metric(
+                        "Red Flag",
+                        red_flag_level,
+                        delta=(
+                            f"{red_flag_penalty:.0f}"
+                        ),
+                    )
+
+            with score_col3:
+
+                st.metric(
+                    "最終分數",
+                    f"{final_score:.0f}",
+                )
+
+            # ==================================================
+            # Red Flag 原因
+            # ==================================================
+
+            red_flag_reason = str(
+                item.get(
+                    "red_flag_reason",
+                    "",
+                )
+                or
+                ""
+            )
+
+            if (
+                red_flag_level.lower()
+                !=
+                "none"
+            ):
+
+                st.error(
+                    f"🚩 Red Flag："
+                    f"{red_flag_level}"
+                )
+
+                if red_flag_reason:
+
+                    st.write(
+                        red_flag_reason
+                    )
+
+            # ==================================================
+            # 評分證據
+            # ==================================================
+
+            evidence_summary = str(
+                item.get(
+                    "evidence_summary",
+                    "",
+                )
+                or
+                ""
+            )
+
+            if evidence_summary:
+
+                st.markdown(
+                    "### 🔍 評分依據摘要"
+                )
+
+                st.write(
+                    evidence_summary
+                )
+
+            # ==================================================
+            # 本題優勢 / 改善
+            # ==================================================
+
+            strengths = (
+                item.get(
+                    "strengths",
                     [],
                 )
                 or
                 []
             )
 
-            possible_followup = (
+            improvements = (
                 item.get(
-                    "possible_followup",
-                    "",
+                    "improvements",
+                    [],
+                )
+                or
+                []
+            )
+
+            detail_col1, detail_col2 = (
+                st.columns(
+                    2
                 )
             )
 
-            with st.expander(
-                f"第 {question_number} 題｜"
-                f"完整度 {completeness}%"
-            ):
-                st.markdown(
-                    "**題目**"
-                )
-
-                st.write(
-                    question
-                )
+            with detail_col1:
 
                 st.markdown(
-                    "**回答完整度**"
+                    "### ✅ 本題優勢"
                 )
 
-                st.progress(
-                    max(
-                        0.0,
-                        min(
-                            completeness / 100,
-                            1.0,
-                        ),
-                    )
-                )
+                if strengths:
 
-                st.markdown(
-                    "**缺少內容**"
-                )
+                    for strength in strengths:
 
-                if missing_points:
-                    for point in missing_points:
                         st.write(
-                            f"• {point}"
+                            f"• {strength}"
                         )
+
                 else:
-                    st.write(
-                        "目前沒有明顯缺漏。"
+
+                    st.caption(
+                        "沒有特別標示。"
                     )
 
+            with detail_col2:
+
                 st.markdown(
-                    "**面試官可能繼續追問**"
+                    "### 💡 本題改善建議"
                 )
+
+                if improvements:
+
+                    for improvement in improvements:
+
+                        st.write(
+                            f"• {improvement}"
+                        )
+
+                else:
+
+                    st.caption(
+                        "沒有特別標示。"
+                    )
+
+    st.divider()
+
+
+# ==================================================
+# 完整面試紀錄
+# ==================================================
+
+def render_interview_records(
+    records,
+):
+    """
+    顯示所有：
+    主問題
+    主回答
+    AI 追問
+    追問回答
+    """
+
+    st.subheader(
+        "📝 完整面試紀錄"
+    )
+
+    if not records:
+
+        st.info(
+            "目前沒有面試紀錄。"
+        )
+
+        return
+
+    # ==================================================
+    # 每一題
+    # ==================================================
+
+    for index, record in enumerate(
+        records,
+        start=1,
+    ):
+
+        if not isinstance(
+            record,
+            dict,
+        ):
+
+            continue
+
+        dimension = str(
+            record.get(
+                "core_dimension",
+                "",
+            )
+            or
+            ""
+        )
+
+        dimension_zh = (
+            CORE_DIMENSION_ZH.get(
+                dimension,
+                dimension,
+            )
+        )
+
+        question_type = str(
+            record.get(
+                "question_type",
+                "",
+            )
+            or
+            ""
+        )
+
+        question = str(
+            record.get(
+                "question",
+                "",
+            )
+            or
+            ""
+        )
+
+        main_answer = str(
+            record.get(
+                "main_answer",
+                "",
+            )
+            or
+            ""
+        )
+
+        target_skill = str(
+            record.get(
+                "target_skill",
+                "",
+            )
+            or
+            ""
+        )
+
+        followups = (
+            record.get(
+                "followups",
+                [],
+            )
+            or
+            []
+        )
+
+        # ----------------------------------------------
+        # 每題摺疊
+        # ----------------------------------------------
+
+        with st.expander(
+            (
+                f"第 {index} 題"
+                f"｜{dimension_zh}"
+                f"｜{question_type}"
+            ),
+            expanded=False,
+        ):
+
+            st.caption(
+                f"Target Skill："
+                f"{target_skill}"
+            )
+
+            # ==================================================
+            # 主問題
+            # ==================================================
+
+            st.markdown(
+                "### ❓ 主問題"
+            )
+
+            st.write(
+                question
+            )
+
+            # ==================================================
+            # 主回答
+            # ==================================================
+
+            st.markdown(
+                "### 💬 主回答"
+            )
+
+            if main_answer:
 
                 st.info(
-                    possible_followup
-                    or
-                    "AI 目前沒有提出進一步追問。"
+                    main_answer
                 )
 
-    else:
-        st.info(
-            "AI 目前沒有產生逐題診斷。"
-        )
+            else:
 
-    # ------------------------------
-    # 整體評論
-    # ------------------------------
+                st.warning(
+                    "沒有主回答紀錄。"
+                )
 
-    overall_comment = (
-        evaluation.get(
-            "overall_comment",
-            "",
-        )
-    )
+            # ==================================================
+            # 追問
+            # ==================================================
 
-    if overall_comment:
-        st.markdown(
-            "### 🧠 AI 整體評論"
-        )
+            if followups:
 
-        st.write(
-            overall_comment
-        )
+                st.markdown(
+                    "### 🔎 AI 動態追問"
+                )
 
-    st.divider()
+                for followup_index, followup in enumerate(
+                    followups,
+                    start=1,
+                ):
 
+                    if not isinstance(
+                        followup,
+                        dict,
+                    ):
 
-# ==================================================
-# 最終總分
-# ==================================================
+                        continue
 
-def render_final_score(
-    manager_score,
-    hr_score,
-    final_score,
-    manager_passing,
-    hr_passing,
-    manager_weight,
-    hr_weight,
-):
-    st.subheader(
-        "🎯 最終綜合結果"
-    )
+                    followup_question = str(
+                        followup.get(
+                            "question",
+                            "",
+                        )
+                        or
+                        ""
+                    )
 
-    col1, col2, col3 = (
-        st.columns(3)
-    )
+                    followup_answer = str(
+                        followup.get(
+                            "answer",
+                            "",
+                        )
+                        or
+                        ""
+                    )
 
-    with col1:
-        st.metric(
-            "主管面試",
-            f"{manager_score:.1f}",
-        )
+                    followup_reason = str(
+                        followup.get(
+                            "reason",
+                            "",
+                        )
+                        or
+                        ""
+                    )
 
-    with col2:
-        st.metric(
-            "HR 面試",
-            f"{hr_score:.1f}",
-        )
+                    with st.container(
+                        border=True
+                    ):
 
-    with col3:
-        st.metric(
-            "綜合分數",
-            f"{final_score:.1f}",
-        )
+                        st.markdown(
+                            f"**追問 {followup_index}**"
+                        )
 
-    if (
-        manager_score
-        >= manager_passing
-        and
-        hr_score
-        >= hr_passing
-    ):
-        st.success(
-            "✅ 主管與 HR 兩階段皆達到各自設定的模擬門檻。"
-        )
+                        st.write(
+                            followup_question
+                        )
 
-    else:
-        st.warning(
-            "⚠️ 至少有一個面試階段尚未達到"
-            "該階段設定的模擬門檻。"
-        )
+                        st.markdown(
+                            "**候選人回答**"
+                        )
 
-    st.caption(
-        "目前綜合分數暫採："
-        f"主管 {manager_weight * 100:.0f}% "
-        f"+ HR {hr_weight * 100:.0f}%。"
-    )
+                        st.write(
+                            followup_answer
+                        )
 
-    st.divider()
+                        if followup_reason:
+
+                            st.caption(
+                                "AI 追問原因："
+                                f"{followup_reason}"
+                            )
+
+            else:
+
+                st.caption(
+                    "本題沒有進行 AI 動態追問。"
+                )
 
 
 # ==================================================
-# 儲存區
+# 完整結果 Dashboard
 # ==================================================
 
-def render_save_section(
-    excel_dir,
-    already_saved,
-    saved_excel_path,
-):
-    st.subheader(
-        "💾 完成本次面試"
-    )
-
-    st.write(
-        "按下「💾 完成本次面試」後，系統會："
-    )
-
-    st.write(
-        "① 儲存完整面試與 AI 評分到 Supabase"
-    )
-
-    st.write(
-        "② 產生 Excel 評分報告"
-    )
-
-    st.write(
-        "③ 完成後提供 Excel 下載"
-    )
-
-    st.caption(
-        f"目前執行環境的 Excel 儲存位置："
-        f"{excel_dir}"
-    )
-
-    if already_saved:
-        st.success(
-            "✅ 本次面試已成功儲存。"
-        )
-
-        if saved_excel_path:
-            st.caption(
-                f"Excel：{saved_excel_path}"
-            )
-
-        return {
-            "save": False,
-        }
-
-    save_button = st.button(
-        "💾 完成本次面試",
-        type="primary",
-        use_container_width=True,
-    )
-
-    return {
-        "save": save_button,
-    }
-
-
-# ==================================================
-# 完成頁
-# ==================================================
-
-def render_interview_finished_page(
+def render_evaluation_dashboard(
     candidate_name,
     job_name,
-    saved_record_id,
-    saved_excel_path,
-    excel_bytes=None,
-    excel_filename=None,
+    evaluation,
+    records=None,
 ):
-    st.title(
-        "✅ 本次模擬面試完成"
-    )
+    """
+    app.py 最後呼叫的主 function。
 
-    st.success(
-        "完整面試回答、AI 動態追問與 AI 評分已成功儲存。"
-    )
+    顯示順序：
 
-    st.divider()
+    1. 結果總覽
+    2. 五大核心維度雷達圖
+    3. 優勢與改善
+    4. Red Flag
+    5. HR 摘要
+    6. 每題詳細評分
+    7. 完整面試紀錄
+    """
 
-    col1, col2 = st.columns(2)
+    # ==================================================
+    # 檢查 evaluation
+    # ==================================================
 
-    with col1:
-        st.write(
-            "👤 **面試者**"
-        )
+    if not evaluation:
 
-        st.write(
-            candidate_name
-        )
-
-    with col2:
-        st.write(
-            "💼 **應徵職缺**"
-        )
-
-        st.write(
-            job_name
-        )
-
-    st.divider()
-
-    st.subheader(
-        "☁️ Supabase"
-    )
-
-    st.success(
-        "完整面試資料已儲存至 Supabase。"
-    )
-
-    if saved_record_id:
-        st.caption(
-            f"紀錄 ID："
-            f"{saved_record_id}"
-        )
-
-    st.divider()
-
-    st.subheader(
-        "📊 Excel 評分報告"
-    )
-
-    if saved_excel_path:
-        st.success(
-            "Excel 評分報告已成功產生。"
-        )
-
-        st.caption(
-            f"系統暫存位置："
-            f"{saved_excel_path}"
-        )
-
-    if (
-        excel_bytes
-        and
-        excel_filename
-    ):
-        st.download_button(
-            label="📥 下載 Excel 評分報告",
-            data=excel_bytes,
-            file_name=excel_filename,
-            mime=(
-                "application/vnd.openxmlformats-"
-                "officedocument.spreadsheetml.sheet"
-            ),
-            type="primary",
-            use_container_width=True,
-        )
-
-        st.info(
-            "如果你目前是在 Streamlit Cloud 使用，"
-            "請下載這份 Excel 保存到自己的電腦。"
-        )
-
-    else:
         st.warning(
-            "目前沒有可以下載的 Excel 資料。"
+            "目前沒有 AI 評分結果。"
         )
 
-    st.divider()
+        return
 
-    home = st.button(
-        "🏠 返回首頁",
-        use_container_width=True,
+    if not isinstance(
+        evaluation,
+        dict,
+    ):
+
+        st.error(
+            "AI 評分結果格式錯誤。"
+        )
+
+        return
+
+    records = (
+        records
+        or
+        []
     )
 
-    return {
-        "home": home,
-    }
+    # ==================================================
+    # 1. 結果總覽
+    # ==================================================
+
+    render_result_header(
+        candidate_name=(
+            candidate_name
+        ),
+        job_name=(
+            job_name
+        ),
+        evaluation=(
+            evaluation
+        ),
+    )
+
+    # ==================================================
+    # 2. 五大核心維度
+    # ==================================================
+
+    render_core_dimensions(
+        evaluation=(
+            evaluation
+        ),
+    )
+
+    # ==================================================
+    # 3. 優勢與改善
+    # ==================================================
+
+    render_strengths_and_improvements(
+        evaluation=(
+            evaluation
+        ),
+    )
+
+    # ==================================================
+    # 4. Red Flag
+    # ==================================================
+
+    render_red_flags(
+        evaluation=(
+            evaluation
+        ),
+    )
+
+    # ==================================================
+    # 5. HR 綜合摘要
+    # ==================================================
+
+    render_hr_summary(
+        evaluation=(
+            evaluation
+        ),
+    )
+
+    # ==================================================
+    # 6. 每題詳細評分
+    # ==================================================
+
+    render_question_scores(
+        evaluation=(
+            evaluation
+        ),
+    )
+
+    # ==================================================
+    # 7. 完整面試紀錄
+    # ==================================================
+
+    render_interview_records(
+        records=(
+            records
+        ),
+    )

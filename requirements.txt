@@ -7,3 +7,10 @@ pydantic
 supabase
 openai
 httpx
+edge-tts
+opencc-python-reimplemented
+streamlit-webrtc
+av
+numpy
+mutagen
+matplotlib

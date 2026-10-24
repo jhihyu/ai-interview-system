@@ -1,3 +1,5 @@
+import re
+
 import pandas as pd
 import streamlit as st
 
@@ -6,31 +8,15 @@ from aiagent import (
     generate_followup_question,
 )
 
-from database import (
-    save_interview_record,
-)
-
-from excel_report import (
-    EXCEL_REPORT_DIR,
-    get_evaluation_excel_bytes,
-    safe_filename,
-    save_evaluation_excel_to_disk,
+from voice_interview import (
+    clear_voice_turn,
+    render_interview_microphone,
+    reset_all_voice_state,
+    run_voice_turn,
 )
 
 from ui import (
-    render_ai_evaluation,
-    render_ai_start_section,
-    render_answer_records,
-    render_evaluation_header,
-    render_final_score,
-    render_followup_question,
-    render_home_page,
-    render_interview_finished_page,
-    render_interview_header,
-    render_main_question,
-    render_save_section,
-    render_stage_transition_page,
-    render_weight_summary,
+    render_evaluation_dashboard,
 )
 
 
@@ -39,7 +25,7 @@ from ui import (
 # ==================================================
 
 st.set_page_config(
-    page_title="台積電 AI 模擬面試系統",
+    page_title="AI 輔助人才初篩系統",
     page_icon="💼",
     layout="wide",
 )
@@ -49,111 +35,164 @@ st.set_page_config(
 # 系統設定
 # ==================================================
 
-# 測試階段先各 1 題
-# 正式版之後可以改成：
-#
-# MANAGER_QUESTIONS = 6
-# HR_QUESTIONS = 4
-
-MANAGER_QUESTIONS = 1
-
-HR_QUESTIONS = 1
-
-
-# 每個主問題最多追問幾次
-#
-# 注意：
-# 不是一定會追問 3 次
-# AI 會自己判斷是否需要繼續追問
+EXCEL_PATH = "data/題庫.xlsx"
 
 MAX_FOLLOWUPS = 3
 
 
-# 最終分數暫定權重
-FINAL_MANAGER_WEIGHT = 0.5
-FINAL_HR_WEIGHT = 0.5
+# ==================================================
+# 五大核心維度中文名稱
+# ==================================================
+
+CORE_DIMENSION_ZH = {
+    "Communication": "溝通協作能力",
+    "Problem_Solving": "問題解決能力",
+    "Learning_Potential": "學習成長潛力",
+    "Motivation_Stability": "工作動機與穩定性",
+    "Integrity_Culture": "誠信當責與文化適配",
+}
 
 
 # ==================================================
-# 讀取 Excel 題庫
+# 讀取 Excel
 # ==================================================
 
 @st.cache_data
 def load_data():
 
     question_bank = pd.read_excel(
-        "data/題庫.xlsx",
+        EXCEL_PATH,
         sheet_name="Question_Bank",
         engine="openpyxl",
     )
 
-    weight_config = pd.read_excel(
-        "data/題庫.xlsx",
-        sheet_name="Role_Weight_Config",
+    interview_blueprint = pd.read_excel(
+        EXCEL_PATH,
+        sheet_name="Interview_Blueprint",
         engine="openpyxl",
     )
 
-    # ------------------------------
+    scoring_rubric = pd.read_excel(
+        EXCEL_PATH,
+        sheet_name="Scoring_Rubric",
+        engine="openpyxl",
+        header=None,
+    )
+
+    red_flag_rules = pd.read_excel(
+        EXCEL_PATH,
+        sheet_name="Red_Flag_Rules",
+        engine="openpyxl",
+        header=None,
+    )
+
+    # ==================================================
     # 清理欄位名稱
-    # ------------------------------
+    # ==================================================
 
-    question_bank.columns = (
-        question_bank.columns
-        .astype(str)
-        .str.strip()
-    )
-
-    weight_config.columns = (
-        weight_config.columns
-        .astype(str)
-        .str.strip()
-    )
-
-    # ------------------------------
-    # 題庫常用文字欄位
-    # ------------------------------
-
-    for column in [
-        "Target_Role",
-        "Interview_Stage",
-        "Question_Type",
-        "Main_Category",
+    for df in [
+        question_bank,
+        interview_blueprint,
     ]:
+
+        df.columns = (
+            df.columns
+            .astype(str)
+            .str.strip()
+        )
+
+    # ==================================================
+    # Question_Bank 文字欄位
+    # ==================================================
+
+    question_text_columns = [
+        "Question_ID",
+        "Question_Type",
+        "Target_Role",
+        "Core_Dimension",
+        "Secondary_Tag",
+        "Target_Skill",
+        "Question_Text",
+        "Probing_Angles",
+        "Expected_Keywords",
+        "Red_Flags",
+    ]
+
+    for column in question_text_columns:
 
         if column in question_bank.columns:
 
             question_bank[column] = (
                 question_bank[column]
+                .fillna("")
                 .astype(str)
                 .str.strip()
             )
 
-    # ------------------------------
-    # 權重設定文字欄位
-    # ------------------------------
+    # ==================================================
+    # Interview_Blueprint 文字欄位
+    # ==================================================
 
-    for column in [
+    blueprint_text_columns = [
         "Target_Role",
-        "Stage",
-    ]:
+        "Role_Display_Name",
+        "Core_Dimension",
+        "Allowed_Types",
+        "Source_Priority",
+        "Avoid_Same_Secondary_Tag",
+    ]
 
-        if column in weight_config.columns:
+    for column in blueprint_text_columns:
 
-            weight_config[column] = (
-                weight_config[column]
+        if column in interview_blueprint.columns:
+
+            interview_blueprint[column] = (
+                interview_blueprint[column]
+                .fillna("")
                 .astype(str)
                 .str.strip()
+            )
+
+    # ==================================================
+    # Interview_Blueprint 數字欄位
+    # ==================================================
+
+    for column in [
+        "Question_Count",
+        "Order",
+    ]:
+
+        if column in interview_blueprint.columns:
+
+            interview_blueprint[column] = (
+                pd.to_numeric(
+                    interview_blueprint[column],
+                    errors="coerce",
+                )
+                .fillna(0)
+                .astype(int)
             )
 
     return (
         question_bank,
-        weight_config,
+        interview_blueprint,
+        scoring_rubric,
+        red_flag_rules,
     )
 
 
+# ==================================================
+# 載入資料
+# ==================================================
+
 try:
 
-    questions, weight_config = load_data()
+    (
+        questions,
+        interview_blueprint,
+        scoring_rubric,
+        red_flag_rules,
+    ) = load_data()
 
 except Exception as e:
 
@@ -161,216 +200,272 @@ except Exception as e:
         "❌ Excel 題庫讀取失敗"
     )
 
-    st.exception(
-        e
+    st.exception(e)
+
+    st.stop()
+
+
+# ==================================================
+# 必要欄位檢查
+# ==================================================
+
+QUESTION_REQUIRED_COLUMNS = [
+    "Question_Type",
+    "Target_Role",
+    "Core_Dimension",
+    "Secondary_Tag",
+    "Target_Skill",
+    "Question_Text",
+    "Probing_Angles",
+    "Expected_Keywords",
+    "Red_Flags",
+]
+
+
+BLUEPRINT_REQUIRED_COLUMNS = [
+    "Target_Role",
+    "Role_Display_Name",
+    "Core_Dimension",
+    "Question_Count",
+    "Allowed_Types",
+    "Source_Priority",
+    "Avoid_Same_Secondary_Tag",
+    "Order",
+]
+
+
+missing_question_columns = [
+    column
+    for column in QUESTION_REQUIRED_COLUMNS
+    if column not in questions.columns
+]
+
+
+missing_blueprint_columns = [
+    column
+    for column in BLUEPRINT_REQUIRED_COLUMNS
+    if column not in interview_blueprint.columns
+]
+
+
+if missing_question_columns:
+
+    st.error(
+        "❌ Question_Bank 缺少必要欄位："
+        +
+        ", ".join(
+            missing_question_columns
+        )
+    )
+
+    st.stop()
+
+
+if missing_blueprint_columns:
+
+    st.error(
+        "❌ Interview_Blueprint 缺少必要欄位："
+        +
+        ", ".join(
+            missing_blueprint_columns
+        )
     )
 
     st.stop()
 
 
 # ==================================================
-# 職缺中文名稱
+# 通用工具
 # ==================================================
 
-ROLE_DISPLAY_NAMES = {
+def safe_value(
+    row,
+    column_name,
+):
 
-    "TSMC_Process":
-        "製程整合工程師",
+    try:
 
-    "TSMC_Equipment":
-        "設備工程師",
+        value = row[
+            column_name
+        ]
 
-    "TSMC_Product":
-        "產品工程師",
+        if pd.isna(
+            value
+        ):
 
-    "TSMC_Process_ME":
-        "量測製程工程師",
+            return ""
 
-    "TSMC_AP_ETC_EE":
-        "先進封裝蝕刻設備工程師",
+        return str(
+            value
+        ).strip()
 
-    "TSMC_RDPC_ETC_EE":
-        "先進研發蝕刻設備工程師",
+    except Exception:
 
-    "TSMC_Photo_EE":
-        "黃光設備工程師",
+        return ""
 
-    "TSMC_Facility_Water":
-        "廠務水處理工程師",
 
-    "TSMC_IT_Intern":
-        "資訊／軟體實習生",
+def parse_allowed_types(
+    value,
+):
 
-    "TSMC_HR_Admin":
-        "招募／人資專員",
-}
+    if value is None:
+
+        return []
+
+    text = str(
+        value
+    ).strip()
+
+    if not text:
+
+        return []
+
+    result = []
+
+    parts = re.split(
+        r"[,，;/、|]+",
+        text,
+    )
+
+    for item in parts:
+
+        item = (
+            item.strip()
+        )
+
+        if (
+            item
+            and
+            item not in result
+        ):
+
+            result.append(
+                item
+            )
+
+    return result
+
+
+def is_yes(
+    value,
+):
+
+    text = (
+        str(
+            value or ""
+        )
+        .strip()
+        .lower()
+    )
+
+    return (
+        text
+        in {
+            "是",
+            "yes",
+            "y",
+            "true",
+            "1",
+        }
+    )
 
 
 # ==================================================
-# 自動取得所有職缺
+# 取得職缺
+#
+# Excel：
+# Target_Role = 系統代碼
+# Role_Display_Name = 畫面顯示名稱
+#
+# 例如：
+# AMHS
+# ↓
+# AMHS 自動化物料搬運系統工程師
 # ==================================================
 
 def get_job_options():
 
-    role_codes = set()
-
-    # ------------------------------
-    # Question_Bank
-    # ------------------------------
-
     if (
         "Target_Role"
-        in questions.columns
+        not in interview_blueprint.columns
+        or
+        "Role_Display_Name"
+        not in interview_blueprint.columns
     ):
 
-        role_codes.update(
-
-            questions[
-                "Target_Role"
-            ]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .tolist()
-
-        )
-
-    # ------------------------------
-    # Role_Weight_Config
-    # ------------------------------
-
-    if (
-        "Target_Role"
-        in weight_config.columns
-    ):
-
-        role_codes.update(
-
-            weight_config[
-                "Target_Role"
-            ]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .tolist()
-
-        )
-
-    # ------------------------------
-    # 排除通用分類
-    # ------------------------------
-
-    for invalid in [
-
-        "ALL",
-        "TSMC_General",
-        "",
-        "nan",
-
-    ]:
-
-        role_codes.discard(
-            invalid
-        )
-
-    # ------------------------------
-    # Excel 中文名稱
-    # ------------------------------
-
-    excel_name_map = {}
-
-    if (
-
-        "Target_Role"
-        in weight_config.columns
-
-        and
-
-        "Role_Name_ZH"
-        in weight_config.columns
-
-    ):
-
-        for _, row in (
-            weight_config.iterrows()
-        ):
-
-            code = str(
-                row[
-                    "Target_Role"
-                ]
-            ).strip()
-
-            name = row[
-                "Role_Name_ZH"
-            ]
-
-            if (
-
-                code
-
-                and
-
-                code not in [
-                    "ALL",
-                    "TSMC_General",
-                    "nan",
-                ]
-
-                and
-
-                pd.notna(name)
-
-            ):
-
-                name = str(
-                    name
-                ).strip()
-
-                if name:
-
-                    excel_name_map[
-                        code
-                    ] = name
-
-    # ------------------------------
-    # 中文名稱 → Role Code
-    # ------------------------------
+        return {}
 
     options = {}
 
-    for code in sorted(
-        role_codes
+    unique_roles = (
+        interview_blueprint[
+            [
+                "Target_Role",
+                "Role_Display_Name",
+            ]
+        ]
+        .drop_duplicates(
+            subset=[
+                "Target_Role"
+            ]
+        )
+    )
+
+    for _, row in (
+        unique_roles.iterrows()
     ):
 
-        display_name = (
-
-            excel_name_map.get(
-                code
+        code = str(
+            row.get(
+                "Target_Role",
+                "",
             )
-
             or
+            ""
+        ).strip()
 
-            ROLE_DISPLAY_NAMES.get(
-                code
+        display_name = str(
+            row.get(
+                "Role_Display_Name",
+                "",
             )
-
             or
+            ""
+        ).strip()
 
-            code
+        # ----------------------------------------------
+        # 沒有職缺代碼
+        # ----------------------------------------------
 
-        )
+        if not code:
 
-        # 避免中文名稱完全一樣
+            continue
+
+        # ----------------------------------------------
+        # COMMON 不顯示在首頁
+        # ----------------------------------------------
+
         if (
-            display_name
-            in options
+            code.upper()
+            ==
+            "COMMON"
         ):
 
-            display_name = (
-                f"{display_name} "
-                f"({code})"
-            )
+            continue
+
+        # ----------------------------------------------
+        # 中文名稱沒填時
+        # 退回顯示英文代碼
+        # ----------------------------------------------
+
+        if not display_name:
+
+            display_name = code
+
+        # ----------------------------------------------
+        # key = 畫面顯示
+        # value = 程式代碼
+        # ----------------------------------------------
 
         options[
             display_name
@@ -385,7 +480,7 @@ JOB_OPTIONS = (
 
 
 # ==================================================
-# Session State 初始化
+# Session State
 # ==================================================
 
 DEFAULT_STATE = {
@@ -393,28 +488,24 @@ DEFAULT_STATE = {
     "page":
         "home",
 
+    "candidate_name":
+        "",
+
+    # 中文職缺名稱
     "job":
         None,
 
+    # 英文職缺代碼
     "job_code":
         None,
 
-    "current_stage":
-        "Manager",
+    "interview_questions":
+        None,
 
     "question_index":
         0,
 
-    "manager_questions":
-        None,
-
-    "hr_questions":
-        None,
-
-    "manager_answers":
-        [],
-
-    "hr_answers":
+    "interview_records":
         [],
 
     "phase":
@@ -435,28 +526,7 @@ DEFAULT_STATE = {
     "followup_reason":
         "",
 
-    "manager_evaluation":
-        None,
-
-    "hr_evaluation":
-        None,
-
-    "candidate_name":
-        "",
-
-    "interview_saved":
-        False,
-
-    "saved_record_id":
-        None,
-
-    "saved_excel_path":
-        None,
-
-    "saved_excel_bytes":
-        None,
-
-    "saved_excel_filename":
+    "evaluation_result":
         None,
 }
 
@@ -467,16 +537,28 @@ for key, value in (
 
     if (
         key
-        not in st.session_state
+        not in
+        st.session_state
     ):
 
-        st.session_state[
-            key
-        ] = value
+        if isinstance(
+            value,
+            list,
+        ):
+
+            st.session_state[
+                key
+            ] = value.copy()
+
+        else:
+
+            st.session_state[
+                key
+            ] = value
 
 
 # ==================================================
-# 重設目前這題
+# 重設目前題目
 # ==================================================
 
 def reset_current_question():
@@ -512,430 +594,432 @@ def reset_current_question():
 
 def reset_interview():
 
-    st.session_state.current_stage = (
-        "Manager"
+    st.session_state.interview_questions = (
+        None
     )
 
     st.session_state.question_index = (
         0
     )
 
-    st.session_state.manager_questions = (
-        None
-    )
-
-    st.session_state.hr_questions = (
-        None
-    )
-
-    st.session_state.manager_answers = (
+    st.session_state.interview_records = (
         []
     )
 
-    st.session_state.hr_answers = (
-        []
-    )
-
-    st.session_state.manager_evaluation = (
-        None
-    )
-
-    st.session_state.hr_evaluation = (
-        None
-    )
-
-    st.session_state.interview_saved = (
-        False
-    )
-
-    st.session_state.saved_record_id = (
-        None
-    )
-
-    st.session_state.saved_excel_path = (
-        None
-    )
-
-    st.session_state.saved_excel_bytes = (
-        None
-    )
-
-    st.session_state.saved_excel_filename = (
+    st.session_state.evaluation_result = (
         None
     )
 
     reset_current_question()
 
-
-# ==================================================
-# 安全取得 Excel 欄位
-# ==================================================
-
-def safe_value(
-    row,
-    column_name,
-):
-
-    try:
-
-        value = row[
-            column_name
-        ]
-
-        if pd.isna(
-            value
-        ):
-
-            return ""
-
-        return str(
-            value
-        )
-
-    except Exception:
-
-        return ""
+    reset_all_voice_state()
 
 
 # ==================================================
-# 安全抽題
+# Blueprint 抽題
 # ==================================================
 
-def sample_pool(
-    pool,
-    number,
-    used_questions,
-):
-
-    if pool.empty:
-
-        return pd.DataFrame(
-            columns=questions.columns
-        )
-
-    pool = pool[
-
-        ~pool[
-            "Question_Text"
-        ].isin(
-            used_questions
-        )
-
-    ]
-
-    pool = (
-        pool.drop_duplicates(
-            subset=[
-                "Question_Text"
-            ]
-        )
-    )
-
-    if pool.empty:
-
-        return pd.DataFrame(
-            columns=questions.columns
-        )
-
-    number = min(
-        number,
-        len(pool),
-    )
-
-    return pool.sample(
-        n=number
-    )
-
-
-# ==================================================
-# 建立單一階段題目
-# ==================================================
-
-def build_stage_questions(
+def build_interview_questions(
     job_code,
-    stage,
-    total_questions,
-    exclude_questions=None,
 ):
+    """
+    抽題規則：
 
-    if (
-        exclude_questions
-        is None
-    ):
+    1. 依 Core_Dimension 配額
+    2. 依 Allowed_Types 篩選
+    3. 優先職缺專屬題
+    4. 不足使用 COMMON
+    5. 避免 Secondary_Tag 重複
+    6. 依 Order 排序
+    """
 
-        exclude_questions = []
-
-    # ------------------------------
-    # 面試階段
-    # ------------------------------
-
-    pool = questions[
-
-        questions[
-            "Interview_Stage"
-        ].isin(
-            [
-                stage,
-                "ALL",
+    blueprint = (
+        interview_blueprint[
+            interview_blueprint[
+                "Target_Role"
             ]
-        )
-
-    ].copy()
-
-    # ------------------------------
-    # 允許的職缺
-    # ------------------------------
-
-    pool = pool[
-
-        pool[
-            "Target_Role"
-        ].isin(
-            [
-                job_code,
-                "TSMC_General",
-                "ALL",
-            ]
-        )
-
-    ].copy()
-
-    # ------------------------------
-    # 排除前面已經問過的題目
-    # ------------------------------
-
-    if exclude_questions:
-
-        pool = pool[
-
-            ~pool[
-                "Question_Text"
-            ].isin(
-                exclude_questions
-            )
-
+            ==
+            str(
+                job_code
+            ).strip()
         ]
-
-    pool = (
-        pool.drop_duplicates(
-            subset=[
-                "Question_Text"
-            ]
+        .copy()
+        .sort_values(
+            by="Order",
+            kind="stable",
+        )
+        .reset_index(
+            drop=True
         )
     )
 
-    # ------------------------------
-    # 不同題庫
-    # ------------------------------
+    if blueprint.empty:
 
-    role_pool = pool[
-
-        pool[
-            "Target_Role"
-        ]
-        ==
-        job_code
-
-    ]
-
-    general_pool = pool[
-
-        pool[
-            "Target_Role"
-        ]
-        ==
-        "TSMC_General"
-
-    ]
-
-    all_pool = pool[
-
-        pool[
-            "Target_Role"
-        ]
-        ==
-        "ALL"
-
-    ]
-
-    # ------------------------------
-    # 正式題數比例
-    # ------------------------------
-
-    if stage == "Manager":
-
-        target_counts = [
-
-            (
-                role_pool,
-                3,
-            ),
-
-            (
-                general_pool,
-                2,
-            ),
-
-            (
-                all_pool,
-                1,
-            ),
-
-        ]
-
-    else:
-
-        target_counts = [
-
-            (
-                role_pool,
-                1,
-            ),
-
-            (
-                general_pool,
-                1,
-            ),
-
-            (
-                all_pool,
-                2,
-            ),
-
-        ]
-
-    selected = []
-
-    used_questions = []
-
-    # ------------------------------
-    # 依比例抽題
-    # ------------------------------
-
-    for (
-        question_pool,
-        count,
-    ) in target_counts:
-
-        picked = sample_pool(
-            question_pool,
-            count,
-            used_questions,
-        )
-
-        if not picked.empty:
-
-            selected.append(
-                picked
-            )
-
-            used_questions.extend(
-
-                picked[
-                    "Question_Text"
-                ].tolist()
-
-            )
-
-    # ------------------------------
-    # 合併
-    # ------------------------------
-
-    if selected:
-
-        result = pd.concat(
-            selected,
-            ignore_index=True,
-        )
-
-    else:
-
-        result = pd.DataFrame(
+        return pd.DataFrame(
             columns=questions.columns
         )
 
-    # ------------------------------
-    # 不足時補滿
-    # ------------------------------
+    selected_rows = []
 
-    if (
-        len(result)
-        <
-        total_questions
+    used_question_texts = (
+        set()
+    )
+
+    used_secondary_tags = (
+        set()
+    )
+
+    # ==================================================
+    # 每條 Blueprint 規則
+    # ==================================================
+
+    for _, rule in (
+        blueprint.iterrows()
     ):
 
-        need = (
-            total_questions
-            -
-            len(result)
+        core_dimension = str(
+            rule[
+                "Core_Dimension"
+            ]
+        ).strip()
+
+        question_count = int(
+            rule[
+                "Question_Count"
+            ]
         )
 
-        fallback = pool[
-
-            ~pool[
-                "Question_Text"
-            ].isin(
-                result[
-                    "Question_Text"
-                ]
-            )
-
-        ]
-
-        fallback = (
-            fallback.drop_duplicates(
-                subset=[
-                    "Question_Text"
+        allowed_types = (
+            parse_allowed_types(
+                rule[
+                    "Allowed_Types"
                 ]
             )
         )
 
-        if not fallback.empty:
+        avoid_same_tag = (
+            is_yes(
+                rule[
+                    "Avoid_Same_Secondary_Tag"
+                ]
+            )
+        )
 
-            extra_number = min(
-                need,
-                len(fallback),
+        order = int(
+            rule[
+                "Order"
+            ]
+        )
+
+        if question_count <= 0:
+
+            continue
+
+        # ----------------------------------------------
+        # Core Dimension
+        # ----------------------------------------------
+
+        pool = (
+            questions[
+                questions[
+                    "Core_Dimension"
+                ]
+                ==
+                core_dimension
+            ]
+            .copy()
+        )
+
+        # ----------------------------------------------
+        # Question Type
+        # ----------------------------------------------
+
+        if allowed_types:
+
+            pool = (
+                pool[
+                    pool[
+                        "Question_Type"
+                    ]
+                    .isin(
+                        allowed_types
+                    )
+                ]
             )
 
-            extra = (
-                fallback.sample(
-                    n=extra_number
+        # ----------------------------------------------
+        # 職缺專屬 + COMMON
+        # ----------------------------------------------
+
+        pool = (
+            pool[
+                pool[
+                    "Target_Role"
+                ]
+                .isin(
+                    [
+                        job_code,
+                        "COMMON",
+                    ]
+                )
+            ]
+        )
+
+        # ----------------------------------------------
+        # 避免重複題目
+        # ----------------------------------------------
+
+        pool = (
+            pool[
+                ~pool[
+                    "Question_Text"
+                ]
+                .isin(
+                    used_question_texts
+                )
+            ]
+        )
+
+        picked_for_rule = []
+
+        # ==================================================
+        # 優先：
+        # 1. 職缺題
+        # 2. COMMON
+        # ==================================================
+
+        for role_priority in [
+            job_code,
+            "COMMON",
+        ]:
+
+            still_need = (
+                question_count
+                -
+                len(
+                    picked_for_rule
                 )
             )
 
-            result = pd.concat(
-                [
-                    result,
-                    extra,
-                ],
-                ignore_index=True,
+            if still_need <= 0:
+
+                break
+
+            role_pool = (
+                pool[
+                    pool[
+                        "Target_Role"
+                    ]
+                    ==
+                    role_priority
+                ]
+                .copy()
             )
 
-    # ------------------------------
-    # 打亂
-    # ------------------------------
+            # ----------------------------------------------
+            # 避免 Secondary_Tag 重複
+            # ----------------------------------------------
 
-    if not result.empty:
+            if (
+                avoid_same_tag
+                and
+                used_secondary_tags
+            ):
 
-        result = (
+                preferred_pool = (
+                    role_pool[
+                        ~role_pool[
+                            "Secondary_Tag"
+                        ]
+                        .isin(
+                            used_secondary_tags
+                        )
+                    ]
+                )
 
-            result.sample(
-                frac=1
+                if not preferred_pool.empty:
+
+                    role_pool = (
+                        preferred_pool
+                    )
+
+            if role_pool.empty:
+
+                continue
+
+            take = min(
+                still_need,
+                len(
+                    role_pool
+                ),
             )
 
-            .reset_index(
-                drop=True
+            sampled = (
+                role_pool.sample(
+                    n=take
+                )
             )
 
+            for _, row in (
+                sampled.iterrows()
+            ):
+
+                row_dict = (
+                    row.to_dict()
+                )
+
+                row_dict[
+                    "_Blueprint_Order"
+                ] = order
+
+                picked_for_rule.append(
+                    row_dict
+                )
+
+                question_text = str(
+                    row[
+                        "Question_Text"
+                    ]
+                ).strip()
+
+                used_question_texts.add(
+                    question_text
+                )
+
+                secondary_tag = str(
+                    row[
+                        "Secondary_Tag"
+                    ]
+                ).strip()
+
+                if secondary_tag:
+
+                    used_secondary_tags.add(
+                        secondary_tag
+                    )
+
+        # ==================================================
+        # 如果還不夠
+        # 放寬 Secondary_Tag 限制
+        # ==================================================
+
+        still_need = (
+            question_count
+            -
+            len(
+                picked_for_rule
+            )
         )
 
-    return result.head(
-        total_questions
+        if still_need > 0:
+
+            fallback_pool = (
+                pool[
+                    ~pool[
+                        "Question_Text"
+                    ]
+                    .isin(
+                        used_question_texts
+                    )
+                ]
+                .copy()
+            )
+
+            if not fallback_pool.empty:
+
+                take = min(
+                    still_need,
+                    len(
+                        fallback_pool
+                    ),
+                )
+
+                sampled = (
+                    fallback_pool.sample(
+                        n=take
+                    )
+                )
+
+                for _, row in (
+                    sampled.iterrows()
+                ):
+
+                    row_dict = (
+                        row.to_dict()
+                    )
+
+                    row_dict[
+                        "_Blueprint_Order"
+                    ] = order
+
+                    picked_for_rule.append(
+                        row_dict
+                    )
+
+                    question_text = str(
+                        row[
+                            "Question_Text"
+                        ]
+                    ).strip()
+
+                    used_question_texts.add(
+                        question_text
+                    )
+
+                    secondary_tag = str(
+                        row[
+                            "Secondary_Tag"
+                        ]
+                    ).strip()
+
+                    if secondary_tag:
+
+                        used_secondary_tags.add(
+                            secondary_tag
+                        )
+
+        selected_rows.extend(
+            picked_for_rule
+        )
+
+    # ==================================================
+    # 沒有題目
+    # ==================================================
+
+    if not selected_rows:
+
+        return pd.DataFrame(
+            columns=questions.columns
+        )
+
+    result = (
+        pd.DataFrame(
+            selected_rows
+        )
     )
+
+    result = (
+        result
+        .sort_values(
+            by="_Blueprint_Order",
+            kind="stable",
+        )
+        .drop(
+            columns=[
+                "_Blueprint_Order"
+            ],
+            errors="ignore",
+        )
+        .reset_index(
+            drop=True
+        )
+    )
+
+    return result
 
 
 # ==================================================
-# 儲存目前這題
+# 儲存一題完整內容
 # ==================================================
 
 def save_current_question(
@@ -943,10 +1027,6 @@ def save_current_question(
 ):
 
     record = {
-
-        "stage":
-            st.session_state
-            .current_stage,
 
         "question_id":
             safe_value(
@@ -966,19 +1046,19 @@ def save_current_question(
                 "Target_Role",
             ),
 
-        "interview_stage":
+        "core_dimension":
             safe_value(
                 current_question,
-                "Interview_Stage",
+                "Core_Dimension",
             ),
 
-        "category":
+        "secondary_tag":
             safe_value(
                 current_question,
-                "Main_Category",
+                "Secondary_Tag",
             ),
 
-        "skill":
+        "target_skill":
             safe_value(
                 current_question,
                 "Target_Skill",
@@ -1018,235 +1098,15 @@ def save_current_question(
             ),
     }
 
-    # ------------------------------
-    # 分階段保存
-    # ------------------------------
-
-    if (
-
-        st.session_state
-        .current_stage
-
-        ==
-
-        "Manager"
-
-    ):
-
-        st.session_state.manager_answers.append(
-            record
-        )
-
-    else:
-
-        st.session_state.hr_answers.append(
-            record
-        )
-
-    st.session_state.question_index += (
-        1
+    st.session_state[
+        "interview_records"
+    ].append(
+        record
     )
+
+    st.session_state.question_index += 1
 
     reset_current_question()
-
-
-# ==================================================
-# 找指定職缺 + 階段權重
-# ==================================================
-
-def get_stage_weight(
-    job_code,
-    stage,
-):
-
-    if (
-
-        "Target_Role"
-        not in weight_config.columns
-
-        or
-
-        "Stage"
-        not in weight_config.columns
-
-    ):
-
-        return None
-
-    result = weight_config[
-
-        (
-            weight_config[
-                "Target_Role"
-            ]
-            .astype(str)
-            .str.strip()
-
-            ==
-
-            str(
-                job_code
-            ).strip()
-        )
-
-        &
-
-        (
-            weight_config[
-                "Stage"
-            ]
-            .astype(str)
-            .str.strip()
-
-            ==
-
-            str(
-                stage
-            ).strip()
-        )
-
-    ]
-
-    if result.empty:
-
-        return None
-
-    return result.iloc[
-        0
-    ]
-
-
-# ==================================================
-# 安全轉 float
-# ==================================================
-
-def safe_float(
-    value,
-    default=0.0,
-):
-
-    if pd.isna(
-        value
-    ):
-
-        return default
-
-    try:
-
-        return float(
-            value
-        )
-
-    except Exception:
-
-        return default
-
-
-# ==================================================
-# 計算加權分數
-# ==================================================
-
-def calculate_weighted_score(
-    evaluation,
-    weight_row,
-):
-
-    hard = (
-        evaluation[
-            "hard_skills"
-        ][
-            "score"
-        ]
-    )
-
-    soft = (
-        evaluation[
-            "soft_skills"
-        ][
-            "score"
-        ]
-    )
-
-    motivation = (
-        evaluation[
-            "motivation"
-        ][
-            "score"
-        ]
-    )
-
-    culture = (
-        evaluation[
-            "culture_fit"
-        ][
-            "score"
-        ]
-    )
-
-    potential = (
-        evaluation[
-            "potential"
-        ][
-            "score"
-        ]
-    )
-
-    score = (
-
-        hard
-        *
-        safe_float(
-            weight_row[
-                "Weight_Hard_Skills"
-            ]
-        )
-
-        +
-
-        soft
-        *
-        safe_float(
-            weight_row[
-                "Weight_Soft_Skills"
-            ]
-        )
-
-        +
-
-        motivation
-        *
-        safe_float(
-            weight_row[
-                "Weight_Motivation"
-            ]
-        )
-
-        +
-
-        culture
-        *
-        safe_float(
-            weight_row[
-                "Weight_Culture_Fit"
-            ]
-        )
-
-        +
-
-        potential
-        *
-        safe_float(
-            weight_row[
-                "Weight_Potential"
-            ]
-        )
-
-    )
-
-    return round(
-        score,
-        2,
-    )
 
 
 # ==================================================
@@ -1255,192 +1115,264 @@ def calculate_weighted_score(
 
 def home_page():
 
-    event = render_home_page(
-
-        job_options=(
-            JOB_OPTIONS
-        ),
-
-        candidate_name=(
-            st.session_state.get(
-                "candidate_name",
-                "",
-            )
-        ),
-
-        manager_questions=(
-            MANAGER_QUESTIONS
-        ),
-
-        hr_questions=(
-            HR_QUESTIONS
-        ),
-
+    st.title(
+        "💼 AI 輔助人才初篩系統"
     )
 
-    if not event[
-        "start"
-    ]:
+    st.write(
+        "以半導體科技製造業為主要應用情境，"
+        "透過標準化抽題、AI 動態追問與完整面試評估，"
+        "協助 HR 進行人才初步篩選。"
+    )
+
+    st.caption(
+        "本系統為 HR 決策輔助工具，"
+        "最終錄取決策仍由人工進行綜合判斷。"
+    )
+
+    st.divider()
+
+    # ==================================================
+    # 候選人姓名
+    # ==================================================
+
+    candidate_name = (
+        st.text_input(
+            "候選人姓名或暱稱",
+            value=(
+                st.session_state.get(
+                    "candidate_name",
+                    "",
+                )
+            ),
+            placeholder="例如：王小明",
+        )
+    )
+
+    # ==================================================
+    # 職缺選擇
+    # ==================================================
+
+    job_names = list(
+        JOB_OPTIONS.keys()
+    )
+
+    if not job_names:
+
+        st.error(
+            "目前沒有可使用的職缺。"
+        )
 
         return
 
-    candidate_name = (
-
-        event[
-            "candidate_name"
-        ].strip()
-
+    selected_job = (
+        st.selectbox(
+            "應徵職缺",
+            options=job_names,
+        )
     )
 
-    selected_job = (
-        event[
-            "selected_job"
+    # 中文名稱 → 英文代碼
+    job_code = (
+        JOB_OPTIONS[
+            selected_job
         ]
     )
 
-    if not candidate_name:
+    # ==================================================
+    # Blueprint 題數
+    # ==================================================
 
-        st.warning(
-            "請先輸入姓名或暱稱。"
-        )
-
-        return
-
-    job_code = JOB_OPTIONS[
-        selected_job
-    ]
-
-    reset_interview()
-
-    st.session_state.candidate_name = (
-        candidate_name
+    blueprint_rows = (
+        interview_blueprint[
+            interview_blueprint[
+                "Target_Role"
+            ]
+            ==
+            job_code
+        ]
     )
 
-    st.session_state.job = (
-        selected_job
+    expected_count = int(
+        blueprint_rows[
+            "Question_Count"
+        ].sum()
     )
 
-    st.session_state.job_code = (
-        job_code
+    # ==================================================
+    # 顯示目前職缺
+    # ==================================================
+
+    st.info(
+        f"""
+**目前選擇職缺：{selected_job}**
+
+本次 AI 初篩預計 **{expected_count} 題主問題**。
+
+每一題最多可進行 **{MAX_FOLLOWUPS} 次 AI 動態追問**。
+"""
     )
 
-    # ------------------------------
-    # Manager 題目
-    # ------------------------------
+    # ==================================================
+    # 面試流程
+    # ==================================================
 
-    manager_questions = (
+    st.markdown(
+        """
+### 📋 面試流程
 
-        build_stage_questions(
+選擇應徵職缺
 
-            job_code=job_code,
+↓
 
-            stage="Manager",
+AI 主問題
 
-            total_questions=(
-                MANAGER_QUESTIONS
-            ),
+↓
 
-        )
+候選人語音回答
 
+↓
+
+AI 判斷是否需要動態追問
+
+↓
+
+完成所有主問題
+
+↓
+
+AI 統一評分
+
+↓
+
+五大核心維度雷達圖與 HR 初篩報告
+"""
     )
 
-    if (
+    st.divider()
 
-        len(
-            manager_questions
-        )
+    # ==================================================
+    # 開始面試
+    # ==================================================
 
-        <
-
-        MANAGER_QUESTIONS
-
+    if st.button(
+        "🚀 開始 AI 初篩面試",
+        type="primary",
+        use_container_width=True,
     ):
 
-        st.error(
+        if not candidate_name.strip():
 
-            f"主管面試目前只有 "
-            f"{len(manager_questions)} 題符合條件，"
-            f"不足 {MANAGER_QUESTIONS} 題。"
+            st.warning(
+                "請先輸入姓名或暱稱。"
+            )
 
+            return
+
+        reset_interview()
+
+        picked = (
+            build_interview_questions(
+                job_code
+            )
         )
 
-        return
+        if (
+            len(
+                picked
+            )
+            <
+            expected_count
+        ):
 
-    manager_texts = (
+            st.error(
+                f"目前只能抽到 "
+                f"{len(picked)} 題，"
+                f"但 Blueprint 需要 "
+                f"{expected_count} 題。"
+            )
 
-        manager_questions[
-            "Question_Text"
-        ].tolist()
+            return
 
-    )
+        # ----------------------------------------------
+        # 候選人
+        # ----------------------------------------------
 
-    # ------------------------------
-    # HR 題目
-    # ------------------------------
-
-    hr_questions = (
-
-        build_stage_questions(
-
-            job_code=job_code,
-
-            stage="HR",
-
-            total_questions=(
-                HR_QUESTIONS
-            ),
-
-            exclude_questions=(
-                manager_texts
-            ),
-
+        st.session_state.candidate_name = (
+            candidate_name.strip()
         )
 
-    )
+        # ----------------------------------------------
+        # 顯示中文名稱
+        # ----------------------------------------------
 
-    if (
-
-        len(
-            hr_questions
+        st.session_state.job = (
+            selected_job
         )
 
-        <
+        # ----------------------------------------------
+        # 系統內部英文代碼
+        # ----------------------------------------------
 
-        HR_QUESTIONS
-
-    ):
-
-        st.error(
-
-            f"HR 面試目前只有 "
-            f"{len(hr_questions)} 題符合條件，"
-            f"不足 {HR_QUESTIONS} 題。"
-
+        st.session_state.job_code = (
+            job_code
         )
 
-        return
+        st.session_state.interview_questions = (
+            picked
+        )
 
-    st.session_state.manager_questions = (
-        manager_questions
+        st.session_state.question_index = (
+            0
+        )
+
+        st.session_state.page = (
+            "interview"
+        )
+
+        st.rerun()
+
+
+# ==================================================
+# 麥克風是否準備完成
+# ==================================================
+
+def microphone_is_ready(
+    webrtc_ctx,
+):
+
+    if webrtc_ctx is None:
+
+        return False
+
+    state = getattr(
+        webrtc_ctx,
+        "state",
+        None,
     )
 
-    st.session_state.hr_questions = (
-        hr_questions
+    if state is None:
+
+        return False
+
+    playing = getattr(
+        state,
+        "playing",
+        False,
     )
 
-    st.session_state.current_stage = (
-        "Manager"
+    audio_receiver = getattr(
+        webrtc_ctx,
+        "audio_receiver",
+        None,
     )
 
-    st.session_state.question_index = (
-        0
+    return (
+        playing
+        and
+        audio_receiver
+        is not None
     )
-
-    st.session_state.page = (
-        "interview"
-    )
-
-    st.rerun()
 
 
 # ==================================================
@@ -1449,80 +1381,19 @@ def home_page():
 
 def interview_page():
 
-    # ------------------------------
-    # 判斷階段
-    # ------------------------------
-
-    if (
-
+    current_questions = (
         st.session_state
-        .current_stage
-
-        ==
-
-        "Manager"
-
-    ):
-
-        stage_name = (
-            "主管面試"
-        )
-
-        current_questions = (
-
-            st.session_state
-            .manager_questions
-
-        )
-
-    else:
-
-        stage_name = (
-            "HR 面試"
-        )
-
-        current_questions = (
-
-            st.session_state
-            .hr_questions
-
-        )
-
-    # ------------------------------
-    # 顯示標頭
-    # ------------------------------
-
-    render_interview_header(
-
-        candidate_name=(
-            st.session_state
-            .candidate_name
-        ),
-
-        job_name=(
-            st.session_state
-            .job
-        ),
-
-        stage_name=(
-            stage_name
-        ),
-
+        .interview_questions
     )
 
     if (
-
-        current_questions
-        is None
-
+        current_questions is None
         or
-
         len(
             current_questions
         )
         ==
         0
-
     ):
 
         st.error(
@@ -1532,64 +1403,21 @@ def interview_page():
         return
 
     index = (
-
         st.session_state
         .question_index
-
     )
 
     # ==================================================
-    # 階段完成
+    # 全部題目完成
     # ==================================================
 
     if (
-
         index
-
         >=
-
         len(
             current_questions
         )
-
     ):
-
-        # ------------------------------
-        # Manager → HR
-        # ------------------------------
-
-        if (
-
-            st.session_state
-            .current_stage
-
-            ==
-
-            "Manager"
-
-        ):
-
-            st.session_state.current_stage = (
-                "HR"
-            )
-
-            st.session_state.question_index = (
-                0
-            )
-
-            reset_current_question()
-
-            st.session_state.page = (
-                "stage_transition"
-            )
-
-            st.rerun()
-
-            return
-
-        # ------------------------------
-        # HR → Evaluation
-        # ------------------------------
 
         st.session_state.page = (
             "evaluation"
@@ -1599,12 +1427,134 @@ def interview_page():
 
         return
 
-    current_question = (
+    # ==================================================
+    # 目前題目
+    # ==================================================
 
+    current_question = (
         current_questions.iloc[
             index
         ]
+    )
 
+    question_text = (
+        safe_value(
+            current_question,
+            "Question_Text",
+        )
+    )
+
+    question_type = (
+        safe_value(
+            current_question,
+            "Question_Type",
+        )
+    )
+
+    core_dimension = (
+        safe_value(
+            current_question,
+            "Core_Dimension",
+        )
+    )
+
+    target_skill = (
+        safe_value(
+            current_question,
+            "Target_Skill",
+        )
+    )
+
+    dimension_zh = (
+        CORE_DIMENSION_ZH.get(
+            core_dimension,
+            core_dimension,
+        )
+    )
+
+    # ==================================================
+    # Header
+    # ==================================================
+
+    st.title(
+        "🎙️ AI 初篩面試"
+    )
+
+    st.caption(
+        f"候選人："
+        f"{st.session_state.candidate_name}"
+        f" ｜ "
+        f"職缺："
+        f"{st.session_state.job}"
+    )
+
+    progress = (
+        (index + 1)
+        /
+        len(
+            current_questions
+        )
+    )
+
+    st.progress(
+        min(
+            max(
+                progress,
+                0.0,
+            ),
+            1.0,
+        )
+    )
+
+    st.caption(
+        f"第 {index + 1} / "
+        f"{len(current_questions)} 題"
+    )
+
+    st.caption(
+        f"核心維度："
+        f"{dimension_zh}"
+        f" ｜ "
+        f"題型："
+        f"{question_type}"
+        f" ｜ "
+        f"技能："
+        f"{target_skill}"
+    )
+
+    st.divider()
+
+    # ==================================================
+    # 啟動麥克風
+    # ==================================================
+
+    webrtc_ctx = (
+        render_interview_microphone()
+    )
+
+    # ==================================================
+    # 麥克風尚未連線
+    # 不開始播題
+    # ==================================================
+
+    if not microphone_is_ready(
+        webrtc_ctx
+    ):
+
+        st.info(
+            "🎙️ 請允許瀏覽器使用麥克風。"
+        )
+
+        st.warning(
+            "完成允許後，"
+            "系統確認麥克風連線成功，"
+            "AI 才會開始播報題目。"
+        )
+
+        return
+
+    st.success(
+        "✅ 麥克風已連線"
     )
 
     # ==================================================
@@ -1612,166 +1562,119 @@ def interview_page():
     # ==================================================
 
     if (
-
         st.session_state.phase
-
         ==
-
         "main"
-
     ):
 
-        event = render_main_question(
-
-            stage_name=(
-                stage_name
-            ),
-
-            question_index=(
-                index
-            ),
-
-            total_questions=(
-                len(
-                    current_questions
-                )
-            ),
-
-            question_type=(
-                safe_value(
-                    current_question,
-                    "Question_Type",
-                )
-            ),
-
-            category=(
-                safe_value(
-                    current_question,
-                    "Main_Category",
-                )
-            ),
-
-            skill=(
-                safe_value(
-                    current_question,
-                    "Target_Skill",
-                )
-            ),
-
-            question_text=(
-                safe_value(
-                    current_question,
-                    "Question_Text",
-                )
-            ),
-
-            key_prefix=(
-
-                f"{st.session_state.current_stage}_"
-                f"{index}"
-
-            ),
-
+        st.markdown(
+            "### ❓ 主問題"
         )
 
-        # ------------------------------
-        # 返回首頁
-        # ------------------------------
+        st.subheader(
+            question_text
+        )
 
-        if event[
-            "back_home"
-        ]:
+        turn_key = (
+            f"main__{index}"
+        )
 
-            reset_interview()
+        voice_result = (
+            run_voice_turn(
+                prompt_text=question_text,
+                turn_key=turn_key,
+                webrtc_ctx=webrtc_ctx,
+                prompt_label="AI 面試官",
+            )
+        )
 
-            st.session_state.page = (
-                "home"
+        if (
+            voice_result[
+                "status"
+            ]
+            not in [
+                "finished",
+                "timeout",
+            ]
+        ):
+
+            return
+
+        main_answer = str(
+            voice_result.get(
+                "answer",
+                "",
+            )
+            or
+            ""
+        ).strip()
+
+        # ----------------------------------------------
+        # 沒辨識到回答
+        # ----------------------------------------------
+
+        if not main_answer:
+
+            st.warning(
+                "沒有辨識到有效回答，"
+                "請重新回答一次。"
+            )
+
+            clear_voice_turn(
+                turn_key
             )
 
             st.rerun()
 
             return
 
-        # ------------------------------
-        # 尚未送出
-        # ------------------------------
-
-        if not event[
-            "submit"
-        ]:
-
-            return
-
-        main_answer = (
-
-            event[
-                "answer"
-            ].strip()
-
-        )
-
-        if not main_answer:
-
-            st.warning(
-                "請先輸入回答。"
-            )
-
-            return
+        # ----------------------------------------------
+        # 儲存主回答
+        # ----------------------------------------------
 
         st.session_state.current_main_answer = (
             main_answer
         )
 
-        # ------------------------------
-        # AI 判斷是否追問
-        # ------------------------------
+        clear_voice_turn(
+            turn_key
+        )
+
+        # ==================================================
+        # 判斷是否追問
+        # ==================================================
 
         try:
 
             with st.spinner(
-
-                "AI 正在分析你的回答，"
-                "判斷是否需要追問..."
-
+                "🧠 AI 正在分析回答..."
             ):
 
                 decision = (
-
                     generate_followup_question(
 
                         job_name=(
-                            st.session_state
-                            .job
+                            st.session_state.job
                         ),
 
                         stage_name=(
-                            stage_name
+                            "AI 初篩面試"
                         ),
 
                         question=(
-                            safe_value(
-                                current_question,
-                                "Question_Text",
-                            )
+                            question_text
                         ),
 
                         main_answer=(
-                            st.session_state
-                            .current_main_answer
+                            main_answer
                         ),
 
                         category=(
-                            safe_value(
-                                current_question,
-                                "Main_Category",
-                            )
+                            core_dimension
                         ),
 
                         skill=(
-                            safe_value(
-                                current_question,
-                                "Target_Skill",
-                            )
+                            target_skill
                         ),
 
                         probing_angles=(
@@ -1796,36 +1699,44 @@ def interview_page():
                         ),
 
                         previous_followups=[],
-
                     )
-
                 )
 
-            # ------------------------------
-            # 需要追問
-            # ------------------------------
+            followup_question = str(
+                decision.get(
+                    "followup_question",
+                    "",
+                )
+                or
+                ""
+            ).strip()
 
-            if decision.get(
-                "need_followup",
-                False,
+            # ------------------------------------------
+            # 需要追問
+            # ------------------------------------------
+
+            if (
+                decision.get(
+                    "need_followup",
+                    False,
+                )
+                and
+                followup_question
             ):
 
                 st.session_state.current_followup_question = (
-
-                    decision.get(
-                        "followup_question",
-                        "",
-                    )
-
+                    followup_question
                 )
 
                 st.session_state.followup_reason = (
-
-                    decision.get(
-                        "reason",
-                        "",
+                    str(
+                        decision.get(
+                            "reason",
+                            "",
+                        )
+                        or
+                        ""
                     )
-
                 )
 
                 st.session_state.followup_index = (
@@ -1838,17 +1749,19 @@ def interview_page():
 
                 st.rerun()
 
-            # ------------------------------
+                return
+
+            # ------------------------------------------
             # 不需要追問
-            # ------------------------------
+            # ------------------------------------------
 
-            else:
+            save_current_question(
+                current_question
+            )
 
-                save_current_question(
-                    current_question
-                )
+            st.rerun()
 
-                st.rerun()
+            return
 
         except Exception as e:
 
@@ -1857,393 +1770,469 @@ def interview_page():
             )
 
             st.warning(
-
-                "為避免整場面試中斷，"
-                "本題會保留並直接進入下一題。"
-
+                "本題回答會保留，"
+                "並直接進入下一題。"
             )
 
-            with st.expander(
-                "查看錯誤資訊"
-            ):
-
-                st.code(
-                    str(e)
-                )
+            st.code(
+                str(e)
+            )
 
             save_current_question(
                 current_question
             )
 
             st.rerun()
+
+            return
 
     # ==================================================
     # AI 動態追問
     # ==================================================
 
-    else:
+    followup_index = (
+        st.session_state
+        .followup_index
+    )
 
-        followup_index = (
+    current_followup = str(
+        st.session_state
+        .current_followup_question
+        or
+        ""
+    ).strip()
 
-            st.session_state
-            .followup_index
+    # ----------------------------------------------
+    # 沒有追問題目
+    # ----------------------------------------------
 
+    if not current_followup:
+
+        save_current_question(
+            current_question
         )
 
-        current_followup = (
+        st.rerun()
 
-            st.session_state
-            .current_followup_question
+        return
 
+    # ==================================================
+    # 顯示主問題與主回答
+    # ==================================================
+
+    st.markdown(
+        "### 📌 主問題"
+    )
+
+    st.write(
+        question_text
+    )
+
+    st.markdown(
+        "**主回答：**"
+    )
+
+    st.info(
+        st.session_state
+        .current_main_answer
+    )
+
+    st.divider()
+
+    # ==================================================
+    # 顯示追問
+    # ==================================================
+
+    st.markdown(
+        f"### 🔎 AI 動態追問 "
+        f"{followup_index + 1} / "
+        f"{MAX_FOLLOWUPS}"
+    )
+
+    if (
+        st.session_state
+        .followup_reason
+    ):
+
+        st.caption(
+            "追問原因："
+            f"{st.session_state.followup_reason}"
         )
 
-        # ------------------------------
-        # 沒有追問內容
-        # ------------------------------
+    st.subheader(
+        current_followup
+    )
 
-        if not current_followup:
+    followup_turn_key = (
+        f"followup__"
+        f"{index}__"
+        f"{followup_index}"
+    )
 
-            save_current_question(
-                current_question
-            )
+    # ==================================================
+    # 語音追問
+    # ==================================================
 
-            st.rerun()
+    voice_result = (
+        run_voice_turn(
+            prompt_text=current_followup,
+            turn_key=followup_turn_key,
+            webrtc_ctx=webrtc_ctx,
+            prompt_label="AI 面試官",
+        )
+    )
 
-            return
+    if (
+        voice_result[
+            "status"
+        ]
+        not in [
+            "finished",
+            "timeout",
+        ]
+    ):
 
-        # ------------------------------
-        # 顯示追問
-        # ------------------------------
+        return
 
-        event = (
+    followup_answer = str(
+        voice_result.get(
+            "answer",
+            "",
+        )
+        or
+        ""
+    ).strip()
 
-            render_followup_question(
+    # ==================================================
+    # 沒辨識到追問回答
+    # ==================================================
 
-                original_question=(
-                    safe_value(
-                        current_question,
-                        "Question_Text",
-                    )
-                ),
+    if not followup_answer:
 
-                main_answer=(
-                    st.session_state
-                    .current_main_answer
-                ),
-
-                followup_question=(
-                    current_followup
-                ),
-
-                followup_number=(
-                    followup_index
-                    +
-                    1
-                ),
-
-                max_followups=(
-                    MAX_FOLLOWUPS
-                ),
-
-                key_prefix=(
-
-                    f"{st.session_state.current_stage}_"
-                    f"{index}_"
-                    f"{followup_index}"
-
-                ),
-
-            )
-
+        st.warning(
+            "沒有辨識到有效回答，"
+            "請重新回答一次。"
         )
 
-        # ------------------------------
-        # 返回首頁
-        # ------------------------------
-
-        if event[
-            "back_home"
-        ]:
-
-            reset_interview()
-
-            st.session_state.page = (
-                "home"
-            )
-
-            st.rerun()
-
-            return
-
-        # ------------------------------
-        # 尚未送出
-        # ------------------------------
-
-        if not event[
-            "submit"
-        ]:
-
-            return
-
-        followup_answer = (
-
-            event[
-                "answer"
-            ].strip()
-
+        clear_voice_turn(
+            followup_turn_key
         )
 
-        if not followup_answer:
+        st.rerun()
 
-            st.warning(
-                "請先回答追問題目。"
-            )
+        return
 
-            return
+    # ==================================================
+    # 儲存追問回答
+    # ==================================================
 
-        # ------------------------------
-        # 儲存追問回答
-        # ------------------------------
+    st.session_state.current_followup_answers.append(
+        {
+            "question":
+                current_followup,
 
-        st.session_state.current_followup_answers.append(
+            "answer":
+                followup_answer,
 
-            {
+            "reason":
+                st.session_state
+                .followup_reason,
+        }
+    )
 
-                "question":
-                    current_followup,
+    clear_voice_turn(
+        followup_turn_key
+    )
 
-                "answer":
-                    followup_answer,
+    st.session_state.followup_index += 1
 
-                "reason":
-                    st.session_state
-                    .followup_reason,
+    # ==================================================
+    # 達到最多 3 次追問
+    # ==================================================
 
-            }
+    if (
+        st.session_state
+        .followup_index
+        >=
+        MAX_FOLLOWUPS
+    ):
 
+        save_current_question(
+            current_question
         )
 
-        st.session_state.followup_index += (
-            1
-        )
+        st.rerun()
 
-        # ------------------------------
-        # 已達追問上限
-        # ------------------------------
+        return
 
-        if (
+    # ==================================================
+    # AI 判斷是否繼續追問
+    # ==================================================
 
-            st.session_state
-            .followup_index
+    try:
 
-            >=
-
-            MAX_FOLLOWUPS
-
+        with st.spinner(
+            "🧠 AI 正在判斷是否需要繼續追問..."
         ):
 
-            save_current_question(
-                current_question
+            decision = (
+                generate_followup_question(
+
+                    job_name=(
+                        st.session_state.job
+                    ),
+
+                    stage_name=(
+                        "AI 初篩面試"
+                    ),
+
+                    question=(
+                        question_text
+                    ),
+
+                    main_answer=(
+                        st.session_state
+                        .current_main_answer
+                    ),
+
+                    category=(
+                        core_dimension
+                    ),
+
+                    skill=(
+                        target_skill
+                    ),
+
+                    probing_angles=(
+                        safe_value(
+                            current_question,
+                            "Probing_Angles",
+                        )
+                    ),
+
+                    expected_keywords=(
+                        safe_value(
+                            current_question,
+                            "Expected_Keywords",
+                        )
+                    ),
+
+                    red_flags=(
+                        safe_value(
+                            current_question,
+                            "Red_Flags",
+                        )
+                    ),
+
+                    previous_followups=(
+                        st.session_state
+                        .current_followup_answers
+                    ),
+                )
             )
 
-            st.rerun()
+        new_followup = str(
+            decision.get(
+                "followup_question",
+                "",
+            )
+            or
+            ""
+        ).strip()
 
-            return
+        # ------------------------------------------
+        # 繼續追問
+        # ------------------------------------------
 
-        # ------------------------------
-        # 再判斷是否需要追問
-        # ------------------------------
-
-        try:
-
-            with st.spinner(
-
-                "AI 正在分析追問回答，"
-                "判斷是否需要繼續追問..."
-
-            ):
-
-                decision = (
-
-                    generate_followup_question(
-
-                        job_name=(
-                            st.session_state
-                            .job
-                        ),
-
-                        stage_name=(
-                            stage_name
-                        ),
-
-                        question=(
-                            safe_value(
-                                current_question,
-                                "Question_Text",
-                            )
-                        ),
-
-                        main_answer=(
-                            st.session_state
-                            .current_main_answer
-                        ),
-
-                        category=(
-                            safe_value(
-                                current_question,
-                                "Main_Category",
-                            )
-                        ),
-
-                        skill=(
-                            safe_value(
-                                current_question,
-                                "Target_Skill",
-                            )
-                        ),
-
-                        probing_angles=(
-                            safe_value(
-                                current_question,
-                                "Probing_Angles",
-                            )
-                        ),
-
-                        expected_keywords=(
-                            safe_value(
-                                current_question,
-                                "Expected_Keywords",
-                            )
-                        ),
-
-                        red_flags=(
-                            safe_value(
-                                current_question,
-                                "Red_Flags",
-                            )
-                        ),
-
-                        previous_followups=(
-                            st.session_state
-                            .current_followup_answers
-                        ),
-
-                    )
-
-                )
-
-            # ------------------------------
-            # 繼續追問
-            # ------------------------------
-
-            if decision.get(
+        if (
+            decision.get(
                 "need_followup",
                 False,
-            ):
+            )
+            and
+            new_followup
+        ):
 
-                st.session_state.current_followup_question = (
+            st.session_state.current_followup_question = (
+                new_followup
+            )
 
-                    decision.get(
-                        "followup_question",
-                        "",
-                    )
-
-                )
-
-                st.session_state.followup_reason = (
-
+            st.session_state.followup_reason = (
+                str(
                     decision.get(
                         "reason",
                         "",
                     )
-
+                    or
+                    ""
                 )
-
-                st.rerun()
-
-            # ------------------------------
-            # 結束本題
-            # ------------------------------
-
-            else:
-
-                save_current_question(
-                    current_question
-                )
-
-                st.rerun()
-
-        except Exception as e:
-
-            st.error(
-                "❌ AI 動態追問判斷失敗"
-            )
-
-            st.warning(
-
-                "目前已完成的回答會保留，"
-                "本題將結束並進入下一題。"
-
-            )
-
-            with st.expander(
-                "查看錯誤資訊"
-            ):
-
-                st.code(
-                    str(e)
-                )
-
-            save_current_question(
-                current_question
             )
 
             st.rerun()
 
+            return
 
-# ==================================================
-# Manager → HR 轉場
-# ==================================================
+        # ------------------------------------------
+        # 不再追問
+        # ------------------------------------------
 
-def stage_transition_page():
-
-    event = (
-
-        render_stage_transition_page(
-
-            job_name=(
-                st.session_state
-                .job
-            ),
-
-            manager_answer_count=(
-                len(
-                    st.session_state
-                    .manager_answers
-                )
-            ),
-
-            manager_question_count=(
-                MANAGER_QUESTIONS
-            ),
-
-            hr_question_count=(
-                HR_QUESTIONS
-            ),
-
-        )
-
-    )
-
-    if event[
-        "continue"
-    ]:
-
-        st.session_state.page = (
-            "interview"
+        save_current_question(
+            current_question
         )
 
         st.rerun()
+
+        return
+
+    except Exception as e:
+
+        st.error(
+            "❌ AI 動態追問判斷失敗"
+        )
+
+        st.warning(
+            "目前已完成的回答會保留，"
+            "本題將結束並進入下一題。"
+        )
+
+        st.code(
+            str(e)
+        )
+
+        save_current_question(
+            current_question
+        )
+
+        st.rerun()
+
+        return
+
+
+# ==================================================
+# 評分前顯示完整面試紀錄
+# ==================================================
+
+def render_interview_records_preview():
+
+    st.subheader(
+        "📝 完整面試紀錄"
+    )
+
+    if not (
+        st.session_state
+        .interview_records
+    ):
+
+        st.info(
+            "目前沒有面試紀錄。"
+        )
+
+        return
+
+    for i, record in enumerate(
+        st.session_state
+        .interview_records,
+        start=1,
+    ):
+
+        dimension = (
+            record.get(
+                "core_dimension",
+                "",
+            )
+        )
+
+        dimension_zh = (
+            CORE_DIMENSION_ZH.get(
+                dimension,
+                dimension,
+            )
+        )
+
+        with st.expander(
+            f"第 {i} 題｜"
+            f"{dimension_zh}｜"
+            f"{record.get('question_type', '')}"
+        ):
+
+            st.caption(
+                f"Target Skill："
+                f"{record.get('target_skill', '')}"
+            )
+
+            st.markdown(
+                "**主問題**"
+            )
+
+            st.write(
+                record.get(
+                    "question",
+                    "",
+                )
+            )
+
+            st.markdown(
+                "**主回答**"
+            )
+
+            st.write(
+                record.get(
+                    "main_answer",
+                    "",
+                )
+            )
+
+            followups = (
+                record.get(
+                    "followups",
+                    [],
+                )
+                or
+                []
+            )
+
+            for j, item in enumerate(
+                followups,
+                start=1,
+            ):
+
+                st.markdown(
+                    f"**追問 {j}**"
+                )
+
+                st.write(
+                    item.get(
+                        "question",
+                        "",
+                    )
+                )
+
+                st.markdown(
+                    "**追問回答**"
+                )
+
+                st.write(
+                    item.get(
+                        "answer",
+                        "",
+                    )
+                )
+
+                reason = str(
+                    item.get(
+                        "reason",
+                        "",
+                    )
+                    or
+                    ""
+                )
+
+                if reason:
+
+                    st.caption(
+                        f"AI 追問原因："
+                        f"{reason}"
+                    )
 
 
 # ==================================================
@@ -2252,11 +2241,141 @@ def stage_transition_page():
 
 def evaluation_page():
 
-    # ------------------------------
-    # 頁面標頭
-    # ------------------------------
+    # ==================================================
+    # 尚未評分
+    # ==================================================
 
-    render_evaluation_header(
+    if (
+        st.session_state
+        .evaluation_result
+        is None
+    ):
+
+        st.title(
+            "📊 AI 初篩評估"
+        )
+
+        st.caption(
+            f"候選人："
+            f"{st.session_state.candidate_name}"
+            f" ｜ "
+            f"職缺："
+            f"{st.session_state.job}"
+        )
+
+        st.success(
+            f"✅ 已完成 "
+            f"{len(st.session_state.interview_records)} "
+            f"題主問題。"
+        )
+
+        st.info(
+            "所有主問題與 AI 動態追問皆已完成。"
+            "系統現在才會進行整場面試的統一評分。"
+        )
+
+        st.markdown(
+            """
+### 📌 評分方式
+
+每一道主問題會將：
+
+**主回答 + 所有追問回答**
+
+視為同一題的完整證據。
+
+每題總分：
+
+**Expected Keywords 25 分**
+
++
+
+**Question Type 40 分**
+
++
+
+**Target Skill 35 分**
+
+若偵測到 Red Flag，
+再依風險程度進行扣分。
+"""
+        )
+
+        st.divider()
+
+        # ==================================================
+        # 開始統一評分
+        # ==================================================
+
+        if st.button(
+            "🤖 開始 AI 統一評分",
+            type="primary",
+            use_container_width=True,
+        ):
+
+            try:
+
+                with st.spinner(
+                    "🤖 AI 正在分析完整面試紀錄..."
+                ):
+
+                    result = (
+                        evaluate_interview(
+
+                            records=(
+                                st.session_state
+                                .interview_records
+                            ),
+
+                            job_name=(
+                                st.session_state
+                                .job
+                            ),
+
+                            stage_name=(
+                                "AI 初篩面試"
+                            ),
+                        )
+                    )
+
+                st.session_state.evaluation_result = (
+                    result
+                )
+
+                st.rerun()
+
+                return
+
+            except Exception as e:
+
+                st.error(
+                    "❌ AI 統一評分失敗"
+                )
+
+                st.exception(
+                    e
+                )
+
+        st.divider()
+
+        render_interview_records_preview()
+
+        return
+
+    # ==================================================
+    # 已完成 AI 評分
+    # ==================================================
+
+    evaluation = (
+        st.session_state
+        .evaluation_result
+    )
+
+    # ==================================================
+    # 新版 UI Dashboard
+    # ==================================================
+
+    render_evaluation_dashboard(
 
         candidate_name=(
             st.session_state
@@ -2268,835 +2387,40 @@ def evaluation_page():
             .job
         ),
 
-        manager_count=(
-            len(
-                st.session_state
-                .manager_answers
-            )
+        evaluation=(
+            evaluation
         ),
 
-        hr_count=(
-            len(
-                st.session_state
-                .hr_answers
-            )
+        records=(
+            st.session_state
+            .interview_records
         ),
-
-    )
-
-    # ------------------------------
-    # 找權重
-    # ------------------------------
-
-    manager_weight = (
-
-        get_stage_weight(
-
-            st.session_state
-            .job_code,
-
-            "Manager",
-
-        )
-
-    )
-
-    hr_weight = (
-
-        get_stage_weight(
-
-            st.session_state
-            .job_code,
-
-            "HR",
-
-        )
-
-    )
-
-    # ------------------------------
-    # 顯示權重
-    # ------------------------------
-
-    st.subheader(
-        "⚖️ 評分權重"
-    )
-
-    render_weight_summary(
-
-        "👨‍💼 主管面試",
-
-        manager_weight,
-
-        safe_float,
-
     )
 
     st.divider()
 
-    render_weight_summary(
-
-        "🧑‍💼 HR 面試",
-
-        hr_weight,
-
-        safe_float,
-
-    )
-
-    st.divider()
-
-    # ------------------------------
-    # 沒有權重
-    # ------------------------------
-
-    if manager_weight is None:
-
-        st.error(
-
-            "目前找不到此職缺的 "
-            "Manager 權重設定。"
-
-        )
-
-        return
-
-    if hr_weight is None:
-
-        st.error(
-
-            "目前找不到此職缺的 "
-            "HR 權重設定。"
-
-        )
-
-        return
-
     # ==================================================
-    # 還沒有 AI 評分
+    # 重新開始
     # ==================================================
 
-    if (
-
-        st.session_state
-        .manager_evaluation
-
-        is None
-
-        or
-
-        st.session_state
-        .hr_evaluation
-
-        is None
-
+    if st.button(
+        "🔄 重新開始面試",
+        use_container_width=True,
     ):
 
-        event = (
-            render_ai_start_section()
-        )
-
-        if event[
-            "start_ai"
-        ]:
-
-            try:
-
-                # --------------------------
-                # Manager 評分
-                # --------------------------
-
-                with st.spinner(
-                    "AI 正在分析主管面試..."
-                ):
-
-                    manager_result = (
-
-                        evaluate_interview(
-
-                            records=(
-                                st.session_state
-                                .manager_answers
-                            ),
-
-                            job_name=(
-                                st.session_state
-                                .job
-                            ),
-
-                            stage_name=(
-                                "主管面試"
-                            ),
-
-                        )
-
-                    )
-
-                # --------------------------
-                # HR 評分
-                # --------------------------
-
-                with st.spinner(
-                    "AI 正在分析 HR 面試..."
-                ):
-
-                    hr_result = (
-
-                        evaluate_interview(
-
-                            records=(
-                                st.session_state
-                                .hr_answers
-                            ),
-
-                            job_name=(
-                                st.session_state
-                                .job
-                            ),
-
-                            stage_name=(
-                                "HR 面試"
-                            ),
-
-                        )
-
-                    )
-
-                st.session_state.manager_evaluation = (
-                    manager_result
-                )
-
-                st.session_state.hr_evaluation = (
-                    hr_result
-                )
-
-                st.rerun()
-
-            except Exception as e:
-
-                st.error(
-                    "❌ AI 評分失敗"
-                )
-
-                st.exception(
-                    e
-                )
-
-        # ------------------------------
-        # 查看紀錄
-        # ------------------------------
-
-        st.divider()
-
-        render_answer_records(
-
-            "主管面試",
-
-            st.session_state
-            .manager_answers,
-
-        )
-
-        render_answer_records(
-
-            "HR 面試",
-
-            st.session_state
-            .hr_answers,
-
-        )
-
-        return
-
-    # ==================================================
-    # AI 已完成評分
-    # ==================================================
-
-    manager_result = (
-
-        st.session_state
-        .manager_evaluation
-
-    )
-
-    hr_result = (
-
-        st.session_state
-        .hr_evaluation
-
-    )
-
-    # ------------------------------
-    # Manager 分數
-    # ------------------------------
-
-    manager_score = (
-
-        calculate_weighted_score(
-
-            manager_result,
-
-            manager_weight,
-
-        )
-
-    )
-
-    manager_passing = (
-
-        safe_float(
-
-            manager_weight[
-                "Passing_Score"
-            ]
-
-        )
-
-    )
-
-    # ------------------------------
-    # HR 分數
-    # ------------------------------
-
-    hr_score = (
-
-        calculate_weighted_score(
-
-            hr_result,
-
-            hr_weight,
-
-        )
-
-    )
-
-    hr_passing = (
-
-        safe_float(
-
-            hr_weight[
-                "Passing_Score"
-            ]
-
-        )
-
-    )
-
-    # ------------------------------
-    # 顯示 Manager 評分
-    # ------------------------------
-
-    render_ai_evaluation(
-
-        "👨‍💼 主管面試評分",
-
-        manager_result,
-
-        manager_score,
-
-        manager_passing,
-
-    )
-
-    # ------------------------------
-    # 顯示 HR 評分
-    # ------------------------------
-
-    render_ai_evaluation(
-
-        "🧑‍💼 HR 面試評分",
-
-        hr_result,
-
-        hr_score,
-
-        hr_passing,
-
-    )
-
-    # ==================================================
-    # 最終分數
-    # ==================================================
-
-    final_score = round(
-
-        manager_score
-        *
-        FINAL_MANAGER_WEIGHT
-
-        +
-
-        hr_score
-        *
-        FINAL_HR_WEIGHT,
-
-        2,
-
-    )
-
-    render_final_score(
-
-        manager_score=(
-            manager_score
-        ),
-
-        hr_score=(
-            hr_score
-        ),
-
-        final_score=(
-            final_score
-        ),
-
-        manager_passing=(
-            manager_passing
-        ),
-
-        hr_passing=(
-            hr_passing
-        ),
-
-        manager_weight=(
-            FINAL_MANAGER_WEIGHT
-        ),
-
-        hr_weight=(
-            FINAL_HR_WEIGHT
-        ),
-
-    )
-
-    # ==================================================
-    # 面試紀錄
-    # ==================================================
-
-    render_answer_records(
-
-        "主管面試",
-
-        st.session_state
-        .manager_answers,
-
-    )
-
-    render_answer_records(
-
-        "HR 面試",
-
-        st.session_state
-        .hr_answers,
-
-    )
-
-    st.divider()
-
-    # ==================================================
-    # 儲存
-    # ==================================================
-
-    save_event = (
-
-        render_save_section(
-
-            excel_dir=(
-                EXCEL_REPORT_DIR
-            ),
-
-            already_saved=(
-                st.session_state
-                .interview_saved
-            ),
-
-            saved_excel_path=(
-                st.session_state
-                .saved_excel_path
-            ),
-
-        )
-
-    )
-
-    if not save_event[
-        "save"
-    ]:
-
-        return
-
-    try:
-
-        candidate_name = (
-
-            st.session_state.get(
-                "candidate_name",
-                "未填寫",
-            )
-
-        )
-
-        # ==================================================
-        # 1. 建立下載用 Excel bytes
-        # ==================================================
-
-        excel_bytes = (
-
-            get_evaluation_excel_bytes(
-
-                manager_result=(
-                    manager_result
-                ),
-
-                hr_result=(
-                    hr_result
-                ),
-
-                manager_score=(
-                    float(
-                        manager_score
-                    )
-                ),
-
-                hr_score=(
-                    float(
-                        hr_score
-                    )
-                ),
-
-                manager_passing=(
-                    float(
-                        manager_passing
-                    )
-                ),
-
-                hr_passing=(
-                    float(
-                        hr_passing
-                    )
-                ),
-
-                final_score=(
-                    float(
-                        final_score
-                    )
-                ),
-
-                manager_answers=(
-                    st.session_state
-                    .manager_answers
-                ),
-
-                hr_answers=(
-                    st.session_state
-                    .hr_answers
-                ),
-
-                candidate_name=(
-                    candidate_name
-                ),
-
-                job_name=(
-                    st.session_state
-                    .job
-                ),
-
-            )
-
-        )
-
-        excel_filename = (
-
-            f"{safe_filename(candidate_name)}.xlsx"
-
-        )
-
-        # ==================================================
-        # 2. 儲存 Excel 到執行環境
-        # ==================================================
-
-        excel_path = (
-
-            save_evaluation_excel_to_disk(
-
-                manager_result=(
-                    manager_result
-                ),
-
-                hr_result=(
-                    hr_result
-                ),
-
-                manager_score=(
-                    float(
-                        manager_score
-                    )
-                ),
-
-                hr_score=(
-                    float(
-                        hr_score
-                    )
-                ),
-
-                manager_passing=(
-                    float(
-                        manager_passing
-                    )
-                ),
-
-                hr_passing=(
-                    float(
-                        hr_passing
-                    )
-                ),
-
-                final_score=(
-                    float(
-                        final_score
-                    )
-                ),
-
-                manager_answers=(
-                    st.session_state
-                    .manager_answers
-                ),
-
-                hr_answers=(
-                    st.session_state
-                    .hr_answers
-                ),
-
-                candidate_name=(
-                    candidate_name
-                ),
-
-                job_name=(
-                    st.session_state
-                    .job
-                ),
-
-            )
-
-        )
-
-        st.session_state.saved_excel_path = (
-            str(
-                excel_path
-            )
-        )
-
-        st.session_state.saved_excel_bytes = (
-            excel_bytes
-        )
-
-        st.session_state.saved_excel_filename = (
-            excel_filename
-        )
-
-        print(
-            "✅ Excel 評分報告已儲存：",
-            excel_path,
-        )
-
-        # ==================================================
-        # 3. 儲存 Supabase
-        # ==================================================
-
-        result = (
-
-            save_interview_record(
-
-                candidate_name=(
-                    candidate_name
-                ),
-
-                job_name=(
-                    st.session_state
-                    .job
-                ),
-
-                job_code=(
-                    st.session_state
-                    .job_code
-                ),
-
-                manager_score=(
-                    float(
-                        manager_score
-                    )
-                ),
-
-                hr_score=(
-                    float(
-                        hr_score
-                    )
-                ),
-
-                final_score=(
-                    float(
-                        final_score
-                    )
-                ),
-
-                manager_answers=(
-                    st.session_state
-                    .manager_answers
-                ),
-
-                hr_answers=(
-                    st.session_state
-                    .hr_answers
-                ),
-
-                manager_evaluation=(
-                    st.session_state
-                    .manager_evaluation
-                ),
-
-                hr_evaluation=(
-                    st.session_state
-                    .hr_evaluation
-                ),
-
-            )
-
-        )
-
-        # ------------------------------
-        # 取得 Supabase ID
-        # ------------------------------
-
-        try:
-
-            if (
-
-                getattr(
-                    result,
-                    "data",
-                    None,
-                )
-
-                and
-
-                len(
-                    result.data
-                )
-                >
-                0
-
-            ):
-
-                st.session_state.saved_record_id = (
-
-                    result.data[
-                        0
-                    ].get(
-                        "id"
-                    )
-
-                )
-
-        except Exception:
-
-            pass
-
-        print(
-            "✅ Supabase 面試紀錄儲存成功"
-        )
-
-        # ------------------------------
-        # 標記成功
-        # ------------------------------
-
-        st.session_state.interview_saved = (
-            True
-        )
-
-        st.session_state.page = (
-            "interview_finished"
-        )
-
-        st.rerun()
-
-    except Exception as e:
-
-        st.error(
-
-            "❌ 面試紀錄或 Excel 評分報告儲存失敗。"
-
-        )
-
-        st.warning(
-
-            "目前回答與 AI 評分仍保留，"
-            "不會被清除。"
-
-        )
-
-        with st.expander(
-            "查看錯誤資訊"
-        ):
-
-            st.code(
-                str(e)
-            )
-
-
-# ==================================================
-# 完成頁
-# ==================================================
-
-def interview_finished_page():
-
-    event = (
-
-        render_interview_finished_page(
-
-            candidate_name=(
-                st.session_state.get(
-                    "candidate_name",
-                    "",
-                )
-            ),
-
-            job_name=(
-                st.session_state.get(
-                    "job",
-                    "",
-                )
-            ),
-
-            saved_record_id=(
-                st.session_state.get(
-                    "saved_record_id"
-                )
-            ),
-
-            saved_excel_path=(
-                st.session_state.get(
-                    "saved_excel_path"
-                )
-            ),
-
-            excel_bytes=(
-                st.session_state.get(
-                    "saved_excel_bytes"
-                )
-            ),
-
-            excel_filename=(
-                st.session_state.get(
-                    "saved_excel_filename"
-                )
-            ),
-
-        )
-
-    )
-
-    if event[
-        "home"
-    ]:
-
         reset_interview()
+
+        st.session_state.candidate_name = (
+            ""
+        )
+
+        st.session_state.job = (
+            None
+        )
+
+        st.session_state.job_code = (
+            None
+        )
 
         st.session_state.page = (
             "home"
@@ -3110,7 +2434,8 @@ def interview_finished_page():
 # ==================================================
 
 page = (
-    st.session_state.page
+    st.session_state
+    .page
 )
 
 
@@ -3124,19 +2449,9 @@ elif page == "interview":
     interview_page()
 
 
-elif page == "stage_transition":
-
-    stage_transition_page()
-
-
 elif page == "evaluation":
 
     evaluation_page()
-
-
-elif page == "interview_finished":
-
-    interview_finished_page()
 
 
 else:
