@@ -11,7 +11,7 @@
 # 2. 搜尋候選人
 # 3. 顯示整體分數與初篩結果
 # 4. 顯示五大核心維度
-# 5. 雷達圖
+# 5. Plotly 雷達圖
 # 6. 整體優勢 / 改善方向
 # 7. Red Flag
 # 8. HR 初篩摘要
@@ -25,8 +25,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import matplotlib.pyplot as plt
-import numpy as np
+import plotly.graph_objects as go
 import streamlit as st
 
 
@@ -143,10 +142,6 @@ def format_datetime(
             value
         ).strip()
 
-        # ----------------------------------------------------
-        # Z = UTC
-        # ----------------------------------------------------
-
         if text.endswith(
             "Z"
         ):
@@ -160,11 +155,6 @@ def format_datetime(
         dt = datetime.fromisoformat(
             text
         )
-
-        # ----------------------------------------------------
-        # 沒有 timezone
-        # 暫時當台灣時間
-        # ----------------------------------------------------
 
         if dt.tzinfo is None:
 
@@ -226,13 +216,7 @@ def load_all_interviews():
             item,
             dict,
         ):
-
             continue
-
-        # ----------------------------------------------------
-        # 正式管理平台只顯示 completed
-        # 測試資料不顯示
-        # ----------------------------------------------------
 
         status = str(
             item.get(
@@ -242,6 +226,10 @@ def load_all_interviews():
             or
             ""
         ).strip()
+
+        # ----------------------------------------------------
+        # 只顯示正式完成面試
+        # ----------------------------------------------------
 
         if status != "completed":
             continue
@@ -412,10 +400,10 @@ def get_core_dimensions(
         )
 
         # ----------------------------------------------------
-        # 可能格式：
+        # 支援：
         #
         # "Communication": {
-        #     "score": 82
+        #     "score": 85
         # }
         # ----------------------------------------------------
 
@@ -449,7 +437,7 @@ def get_core_dimensions(
 
 
 # ============================================================
-# 雷達圖
+# Plotly 雷達圖
 # ============================================================
 
 def render_radar_chart(
@@ -479,6 +467,18 @@ def render_radar_chart(
         in CORE_DIMENSION_ORDER
     ]
 
+    # --------------------------------------------------------
+    # 首尾相接
+    # --------------------------------------------------------
+
+    labels_closed = (
+        labels
+        +
+        [
+            labels[0]
+        ]
+    )
+
     values_closed = (
         values
         +
@@ -487,107 +487,120 @@ def render_radar_chart(
         ]
     )
 
-    angles = (
-        np.linspace(
-            0,
-            2 * np.pi,
-            len(
-                labels
+    fig = go.Figure()
+
+    fig.add_trace(
+
+        go.Scatterpolar(
+
+            r=values_closed,
+
+            theta=labels_closed,
+
+            fill="toself",
+
+            name="候選人",
+
+            line=dict(
+                width=3,
             ),
-            endpoint=False,
-        )
-        .tolist()
-    )
 
-    angles_closed = (
-        angles
-        +
-        [
-            angles[0]
-        ]
-    )
+            marker=dict(
+                size=7,
+            ),
 
-    plt.rcParams[
-        "font.sans-serif"
-    ] = [
-
-        "PingFang TC",
-
-        "PingFang HK",
-
-        "Heiti TC",
-
-        "Arial Unicode MS",
-
-        "Noto Sans CJK TC",
-    ]
-
-    plt.rcParams[
-        "axes.unicode_minus"
-    ] = False
-
-    fig = plt.figure(
-        figsize=(
-            7,
-            7,
+            hovertemplate=(
+                "%{theta}<br>"
+                "分數：%{r:.1f}"
+                "<extra></extra>"
+            ),
         )
     )
 
-    ax = fig.add_subplot(
-        111,
-        polar=True,
+    fig.update_layout(
+
+        title=dict(
+
+            text=(
+                "求職者五大核心維度模型雷達圖"
+            ),
+
+            x=0.5,
+
+            xanchor="center",
+
+            font=dict(
+                size=24,
+            ),
+        ),
+
+        polar=dict(
+
+            bgcolor=(
+                "rgba(0,0,0,0)"
+            ),
+
+            radialaxis=dict(
+
+                visible=True,
+
+                range=[
+                    0,
+                    100,
+                ],
+
+                tickvals=[
+                    20,
+                    40,
+                    60,
+                    80,
+                    100,
+                ],
+
+                tickfont=dict(
+                    size=13,
+                ),
+            ),
+
+            angularaxis=dict(
+
+                tickfont=dict(
+                    size=16,
+                ),
+            ),
+        ),
+
+        showlegend=False,
+
+        margin=dict(
+            l=120,
+            r=120,
+            t=110,
+            b=110,
+        ),
+
+        height=650,
+
+        font=dict(
+            size=16,
+        ),
+
+        paper_bgcolor=(
+            "rgba(0,0,0,0)"
+        ),
+
+        plot_bgcolor=(
+            "rgba(0,0,0,0)"
+        ),
     )
 
-    ax.plot(
-        angles_closed,
-        values_closed,
-        linewidth=2,
-    )
-
-    ax.fill(
-        angles_closed,
-        values_closed,
-        alpha=0.15,
-    )
-
-    ax.set_xticks(
-        angles
-    )
-
-    ax.set_xticklabels(
-        labels,
-        fontsize=11,
-    )
-
-    ax.set_ylim(
-        0,
-        100,
-    )
-
-    ax.set_yticks(
-        [
-            20,
-            40,
-            60,
-            80,
-            100,
-        ]
-    )
-
-    ax.set_title(
-        "求職者五大核心維度模型雷達圖",
-        pad=25,
-        fontsize=16,
-        fontweight="bold",
-    )
-
-    st.pyplot(
+    st.plotly_chart(
         fig,
         use_container_width=True,
-    )
-
-    plt.close(
-        fig
+        config={
+            "displayModeBar":
+                False,
+        },
     )
 
 
@@ -661,10 +674,6 @@ def render_sidebar(
 
     st.sidebar.divider()
 
-    # --------------------------------------------------------
-    # 更新按鈕
-    # --------------------------------------------------------
-
     if st.sidebar.button(
         "🔄 重新整理",
         use_container_width=True,
@@ -682,9 +691,9 @@ def render_sidebar(
 
         return None
 
-    # --------------------------------------------------------
+    # ========================================================
     # Search
-    # --------------------------------------------------------
+    # ========================================================
 
     search_text = (
         st.sidebar.text_input(
@@ -725,9 +734,9 @@ def render_sidebar(
 
         return None
 
-    # --------------------------------------------------------
+    # ========================================================
     # Candidate Options
-    # --------------------------------------------------------
+    # ========================================================
 
     options = {}
 
@@ -1323,7 +1332,7 @@ def find_question_score(
     )
 
     # --------------------------------------------------------
-    # 優先找 question_number
+    # 優先使用 question_number
     # --------------------------------------------------------
 
     for item in scores:
@@ -1668,6 +1677,10 @@ def render_question_details(
                             "沒有逐字稿。"
                         )
 
+                    # ------------------------------------------------
+                    # AI 追問原因
+                    # ------------------------------------------------
+
                     reason = str(
                         followup.get(
                             "reason",
@@ -1682,6 +1695,10 @@ def render_question_details(
                         st.caption(
                             f"AI 追問原因：{reason}"
                         )
+
+                    # ------------------------------------------------
+                    # Followup Audio
+                    # ------------------------------------------------
 
                     st.markdown(
                         "**追問回答錄音**"
@@ -1793,7 +1810,7 @@ def render_question_details(
             )
 
             # =================================================
-            # Keyword Reason
+            # Expected Keywords 評分理由
             # =================================================
 
             keyword_reason = (
@@ -1814,7 +1831,7 @@ def render_question_details(
                 )
 
             # =================================================
-            # Question Type Reason
+            # Question Type 評分理由
             # =================================================
 
             question_type_reason = (
@@ -1835,7 +1852,7 @@ def render_question_details(
                 )
 
             # =================================================
-            # Target Skill Reason
+            # Target Skill 評分理由
             # =================================================
 
             target_skill_reason = (
