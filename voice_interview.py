@@ -2,17 +2,28 @@
 # voice_interview.py
 #
 # AI 輔助人才初篩系統
-# 語音面試模組
+# 語音面試模組 - 手動開始回答穩定版
 #
-# 功能：
-# 1. 固定 WebRTC 麥克風
-# 2. AI TTS 自動播題
-# 3. 即時收音
-# 4. Qwen ASR 語音辨識
-# 5. ASR 空白時保留音訊，不丟失回答
-# 6. 偵測「回答完畢」
-# 7. 儲存主問題與追問 WAV
-# 8. 候選人畫面不顯示逐字稿
+# 流程：
+#
+# 顯示題目
+# ↓
+# TTS 播放題目
+# ↓
+# 候選人聽完
+# ↓
+# 按「🎙️ 開始回答」
+# ↓
+# 正式開始錄音
+# ↓
+# Qwen ASR 每 6 秒辨識一次
+# ↓
+# 候選人說「回答完畢」
+# ↓
+# 結束錄音
+# ↓
+# 回傳 candidate_app
+#
 # ============================================================
 
 
@@ -25,69 +36,42 @@ import wave
 from datetime import datetime
 from pathlib import Path
 
-
 import av
 import numpy as np
 import streamlit as st
-
-from mutagen.mp3 import MP3
 
 from streamlit_webrtc import (
     WebRtcMode,
     webrtc_streamer,
 )
 
-
-from asr import (
-    transcribe_audio_bytes,
-)
-
-from tts import (
-    text_to_speech_bytes,
-)
+from asr import transcribe_audio_bytes
+from tts import text_to_speech_bytes
 
 
 # ============================================================
 # 系統設定
 # ============================================================
 
-# ------------------------------------------------------------
-# 每隔幾秒做一次 ASR
-#
-# 原本 4 秒太短，
-# 現在改成 6 秒。
-# ------------------------------------------------------------
-
+# 每隔幾秒送一次 ASR
 ASR_INTERVAL_SECONDS = 6.0
 
-
-# ------------------------------------------------------------
-# ASR 音訊格式
-# ------------------------------------------------------------
-
+# ASR WAV 格式
 TARGET_SAMPLE_RATE = 16000
 
-
-# ------------------------------------------------------------
-# 每一輪最多回答秒數
-# ------------------------------------------------------------
-
+# 每一輪最多回答 3 分鐘
 MAX_ANSWER_SECONDS = 180
 
 
 # ============================================================
-# 固定 WebRTC Key
-#
-# 整場面試只建立一個麥克風元件。
+# 整場面試固定使用同一個 WebRTC
 # ============================================================
 
-MIC_COMPONENT_KEY = (
-    "interview_microphone"
-)
+MIC_COMPONENT_KEY = "interview_microphone"
 
 
 # ============================================================
-# 錄音根目錄
+# 錄音儲存位置
 # ============================================================
 
 RECORDING_ROOT = (
@@ -101,10 +85,7 @@ RECORDING_ROOT = (
 # Session State Key
 # ============================================================
 
-def _state_key(
-    turn_key,
-    name,
-):
+def _state_key(turn_key, name):
 
     return (
         f"voice_turn__"
@@ -120,55 +101,11 @@ def _state_key(
 @st.cache_data(
     show_spinner=False
 )
-def _tts_bytes(
-    text,
-):
+def _tts_bytes(text):
 
-    return (
-        text_to_speech_bytes(
-            text
-        )
+    return text_to_speech_bytes(
+        text
     )
-
-
-# ============================================================
-# MP3 播放秒數
-# ============================================================
-
-def _mp3_duration_seconds(
-    audio_bytes,
-    text="",
-):
-
-    try:
-
-        audio = MP3(
-            io.BytesIO(
-                audio_bytes
-            )
-        )
-
-        return float(
-            audio.info.length
-        )
-
-    except Exception:
-
-        # ----------------------------------------------------
-        # 如果無法取得 MP3 duration
-        # 依中文字數粗估播放秒數
-        # ----------------------------------------------------
-
-        return max(
-            2.0,
-            len(
-                str(
-                    text
-                )
-            )
-            /
-            4.2,
-        )
 
 
 # ============================================================
@@ -180,23 +117,12 @@ def _audio_frames_to_wav_bytes(
 ):
 
     if not frames:
-
         return b""
 
-    # --------------------------------------------------------
-    # 統一：
-    #
-    # mono
-    # int16
-    # 16000 Hz
-    # --------------------------------------------------------
-
-    resampler = (
-        av.AudioResampler(
-            format="s16",
-            layout="mono",
-            rate=TARGET_SAMPLE_RATE,
-        )
+    resampler = av.AudioResampler(
+        format="s16",
+        layout="mono",
+        rate=TARGET_SAMPLE_RATE,
     )
 
     pcm_parts = []
@@ -212,11 +138,9 @@ def _audio_frames_to_wav_bytes(
             )
 
         except Exception:
-
             continue
 
         if converted_frames is None:
-
             continue
 
         if not isinstance(
@@ -228,9 +152,7 @@ def _audio_frames_to_wav_bytes(
                 converted_frames
             ]
 
-        for converted in (
-            converted_frames
-        ):
+        for converted in converted_frames:
 
             try:
 
@@ -258,16 +180,12 @@ def _audio_frames_to_wav_bytes(
                 )
 
             except Exception:
-
                 continue
 
     if not pcm_parts:
-
         return b""
 
-    buffer = (
-        io.BytesIO()
-    )
+    buffer = io.BytesIO()
 
     with wave.open(
         buffer,
@@ -292,22 +210,11 @@ def _audio_frames_to_wav_bytes(
             )
         )
 
-    return (
-        buffer.getvalue()
-    )
+    return buffer.getvalue()
 
 
 # ============================================================
-# 取得 ASR 結果文字
-#
-# asr.py 現在正常應該回：
-#
-# {
-#   "raw_text": "...",
-#   "normalized_text": "..."
-# }
-#
-# 這裡再做一層保護。
+# 從 ASR 結果取得真正文字
 # ============================================================
 
 def _extract_transcription_text(
@@ -315,7 +222,6 @@ def _extract_transcription_text(
 ):
 
     if result is None:
-
         return ""
 
     # ========================================================
@@ -328,28 +234,21 @@ def _extract_transcription_text(
     ):
 
         text = (
-
             result.get(
                 "normalized_text",
                 ""
             )
-
             or
-
             result.get(
                 "raw_text",
                 ""
             )
-
             or
-
             result.get(
                 "text",
                 ""
             )
-
             or
-
             ""
         )
 
@@ -358,7 +257,7 @@ def _extract_transcription_text(
         ).strip()
 
     # ========================================================
-    # OpenAI Transcription object
+    # OpenAI Transcription Object
     # ========================================================
 
     if hasattr(
@@ -379,11 +278,10 @@ def _extract_transcription_text(
             ).strip()
 
         except Exception:
-
             return ""
 
     # ========================================================
-    # Pydantic
+    # Pydantic Object
     # ========================================================
 
     if hasattr(
@@ -403,28 +301,21 @@ def _extract_transcription_text(
             ):
 
                 text = (
-
                     data.get(
                         "normalized_text",
                         ""
                     )
-
                     or
-
                     data.get(
                         "raw_text",
                         ""
                     )
-
                     or
-
                     data.get(
                         "text",
                         ""
                     )
-
                     or
-
                     ""
                 )
 
@@ -433,7 +324,6 @@ def _extract_transcription_text(
                 ).strip()
 
         except Exception:
-
             return ""
 
     # ========================================================
@@ -449,10 +339,7 @@ def _extract_transcription_text(
             result.strip()
         )
 
-        # ----------------------------------------------------
-        # 防止 Transcription(...) 再進來
-        # ----------------------------------------------------
-
+        # 防止 Transcription(...) 被當逐字稿
         if text.startswith(
             "Transcription("
         ):
@@ -478,7 +365,7 @@ def _extract_transcription_text(
 
 
 # ============================================================
-# 是否包含「回答完畢」
+# 判斷是否講「回答完畢」
 # ============================================================
 
 def _contains_answer_finished(
@@ -498,6 +385,9 @@ def _contains_answer_finished(
         r"回答\s*結束",
 
         r"回答\s*结束",
+
+        r"回答\s*完成",
+
     ]
 
     return any(
@@ -509,6 +399,7 @@ def _contains_answer_finished(
 
         for pattern
         in patterns
+
     )
 
 
@@ -533,6 +424,9 @@ def _remove_answer_finished(
         r"回答\s*結束",
 
         r"回答\s*结束",
+
+        r"回答\s*完成",
+
     ]
 
     for pattern in patterns:
@@ -542,10 +436,6 @@ def _remove_answer_finished(
             "",
             text,
         )
-
-    # --------------------------------------------------------
-    # 多餘空白
-    # --------------------------------------------------------
 
     text = re.sub(
         r"\s+",
@@ -558,10 +448,6 @@ def _remove_answer_finished(
             " ，。！？、；："
         )
     )
-
-    # --------------------------------------------------------
-    # 最後補句號
-    # --------------------------------------------------------
 
     if (
         text
@@ -583,7 +469,7 @@ def _remove_answer_finished(
 
 
 # ============================================================
-# 麥克風 Receiver Ready
+# 麥克風 Receiver 是否 Ready
 # ============================================================
 
 def microphone_receiver_ready(
@@ -605,15 +491,15 @@ def microphone_receiver_ready(
                 None,
             )
             is not None
+
         )
 
     except Exception:
-
         return False
 
 
 # ============================================================
-# 等 Receiver
+# 等待 Receiver
 # ============================================================
 
 def _wait_for_receiver(
@@ -632,13 +518,13 @@ def _wait_for_receiver(
         start_time
 
         <
+
         timeout_seconds
+
     ):
 
-        if (
-            microphone_receiver_ready(
-                webrtc_ctx
-            )
+        if microphone_receiver_ready(
+            webrtc_ctx
         ):
 
             return True
@@ -651,7 +537,11 @@ def _wait_for_receiver(
 
 
 # ============================================================
-# 清空麥克風 Queue
+# 清掉麥克風 Queue
+#
+# 避免：
+# - TTS 聲音被錄進去
+# - 按開始回答之前的聲音被錄進去
 # ============================================================
 
 def _drain_audio_receiver(
@@ -659,11 +549,10 @@ def _drain_audio_receiver(
 ):
 
     if audio_receiver is None:
-
         return
 
     for _ in range(
-        100
+        150
     ):
 
         try:
@@ -673,69 +562,10 @@ def _drain_audio_receiver(
             )
 
         except queue.Empty:
-
             break
 
         except Exception:
-
             break
-
-
-# ============================================================
-# TTS 播放期間清掉麥克風 Queue
-#
-# 避免 AI 自己的播題聲音
-# 被錄進候選人回答。
-# ============================================================
-
-def _wait_tts_and_drain(
-    webrtc_ctx,
-    duration,
-):
-
-    end_time = (
-        time.monotonic()
-        +
-        duration
-    )
-
-    while (
-        time.monotonic()
-        <
-        end_time
-    ):
-
-        try:
-
-            receiver = getattr(
-                webrtc_ctx,
-                "audio_receiver",
-                None,
-            )
-
-            if receiver is not None:
-
-                try:
-
-                    receiver.get_frames(
-                        timeout=0.02
-                    )
-
-                except queue.Empty:
-
-                    pass
-
-                except Exception:
-
-                    pass
-
-        except Exception:
-
-            pass
-
-        time.sleep(
-            0.03
-        )
 
 
 # ============================================================
@@ -753,7 +583,6 @@ def _safe_filename(
     ).strip()
 
     if not text:
-
         text = "unknown"
 
     text = re.sub(
@@ -795,6 +624,7 @@ def _get_interview_session_id():
             .strftime(
                 "%Y%m%d_%H%M%S"
             )
+
         )
 
     return (
@@ -805,7 +635,7 @@ def _get_interview_session_id():
 
 
 # ============================================================
-# 錄音資料夾
+# 建立錄音資料夾
 # ============================================================
 
 def _get_recording_directory():
@@ -835,6 +665,7 @@ def _get_recording_directory():
         f"{_safe_filename(candidate_name)}_"
 
         f"{_safe_filename(job_code)}"
+
     )
 
     folder = (
@@ -861,7 +692,6 @@ def _save_recording(
 ):
 
     if not frames:
-
         return ""
 
     wav_bytes = (
@@ -871,7 +701,6 @@ def _save_recording(
     )
 
     if not wav_bytes:
-
         return ""
 
     folder = (
@@ -914,6 +743,10 @@ def _save_recording(
 
 # ============================================================
 # 清除單輪 Voice State
+#
+# 注意：
+# candidate_app 不要太早呼叫這個
+# 必須確定已經切到下一題 / 追問後再清
 # ============================================================
 
 def clear_voice_turn(
@@ -970,10 +803,6 @@ def reset_all_voice_state():
                 ]
             )
 
-    # --------------------------------------------------------
-    # 新面試重新產生 Session ID
-    # --------------------------------------------------------
-
     if (
         "interview_recording_session_id"
         in
@@ -1021,32 +850,35 @@ def render_interview_microphone():
 
                     "autoGainControl":
                         True,
+
                 },
+
             },
 
             audio_receiver_size=4096,
 
             async_processing=True,
+
         )
     )
 
 
 # ============================================================
-# 單輪語音
-#
-# 流程：
+# 單輪語音回答
 #
 # ASKING
 # ↓
 # TTS
 # ↓
+# 候選人手動按開始回答
+# ↓
 # LISTENING
 # ↓
-# ASR
+# Qwen ASR
 # ↓
 # 回答完畢
 # ↓
-# WAV
+# FINISHED
 # ============================================================
 
 def run_voice_turn(
@@ -1060,20 +892,13 @@ def run_voice_turn(
 ):
 
     # ========================================================
-    # Session Keys
+    # State Keys
     # ========================================================
 
     phase_key = (
         _state_key(
             turn_key,
             "phase",
-        )
-    )
-
-    played_key = (
-        _state_key(
-            turn_key,
-            "played",
         )
     )
 
@@ -1105,8 +930,15 @@ def run_voice_turn(
         )
     )
 
+    tts_key = (
+        _state_key(
+            turn_key,
+            "tts_bytes",
+        )
+    )
+
     # ========================================================
-    # Init
+    # 初始化
     # ========================================================
 
     if (
@@ -1118,16 +950,6 @@ def run_voice_turn(
         st.session_state[
             phase_key
         ] = "ASKING"
-
-    if (
-        played_key
-        not in
-        st.session_state
-    ):
-
-        st.session_state[
-            played_key
-        ] = False
 
     if (
         segments_key
@@ -1167,6 +989,11 @@ def run_voice_turn(
 
     # ========================================================
     # FINISHED
+    #
+    # 這輪已經完成，就只能回傳結果
+    #
+    # 非常重要：
+    # 不可以重新開始錄音
     # ========================================================
 
     if phase == "FINISHED":
@@ -1192,6 +1019,7 @@ def run_voice_turn(
                 st.session_state[
                     audio_path_key
                 ],
+
         }
 
     # ========================================================
@@ -1200,15 +1028,17 @@ def run_voice_turn(
 
     if phase == "ASKING":
 
-        # ----------------------------------------------------
-        # Mic 未 Ready
-        # ----------------------------------------------------
+        # ====================================================
+        # 等麥克風
+        # ====================================================
 
-        if not (
-            microphone_receiver_ready(
-                webrtc_ctx
-            )
+        if not microphone_receiver_ready(
+            webrtc_ctx
         ):
+
+            st.info(
+                "🎙️ 正在準備麥克風..."
+            )
 
             return {
 
@@ -1223,17 +1053,22 @@ def run_voice_turn(
 
                 "audio_path":
                     "",
+
             }
+
+        # ====================================================
+        # AI 題目播報
+        # ====================================================
 
         st.markdown(
             f"### 🔊 {prompt_label}正在提問"
         )
 
         speak_text = (
-
-            f"{str(prompt_text).strip()}。"
-
-            f"請開始回答。"
+            str(
+                prompt_text
+            )
+            .strip()
         )
 
         # ====================================================
@@ -1242,62 +1077,46 @@ def run_voice_turn(
 
         try:
 
-            if not (
-                st.session_state[
-                    played_key
-                ]
+            if (
+                tts_key
+                not in
+                st.session_state
             ):
 
-                audio_bytes = (
+                st.session_state[
+                    tts_key
+                ] = (
                     _tts_bytes(
                         speak_text
                     )
                 )
 
-                duration = (
-                    _mp3_duration_seconds(
-                        audio_bytes,
-                        speak_text,
-                    )
-                )
-
-                try:
-
-                    st.audio(
-                        audio_bytes,
-                        format="audio/mp3",
-                        autoplay=True,
-                    )
-
-                except TypeError:
-
-                    st.audio(
-                        audio_bytes,
-                        format="audio/mp3",
-                    )
-
+            audio_bytes = (
                 st.session_state[
-                    played_key
-                ] = True
+                    tts_key
+                ]
+            )
 
-                # ------------------------------------------------
-                # 播題時清除麥克風聲音
-                # ------------------------------------------------
+            # ------------------------------------------------
+            # 電腦可能自動播放
+            # iPhone / Safari 若擋 autoplay
+            # 使用者可以手動按播放器
+            # ------------------------------------------------
 
-                _wait_tts_and_drain(
-                    webrtc_ctx,
-                    duration + 0.6,
+            try:
+
+                st.audio(
+                    audio_bytes,
+                    format="audio/mp3",
+                    autoplay=True,
                 )
 
-            # ----------------------------------------------------
-            # 播完進入 LISTENING
-            # ----------------------------------------------------
+            except TypeError:
 
-            st.session_state[
-                phase_key
-            ] = "LISTENING"
-
-            st.rerun()
+                st.audio(
+                    audio_bytes,
+                    format="audio/mp3",
+                )
 
         except Exception as e:
 
@@ -1306,11 +1125,143 @@ def run_voice_turn(
                 e,
             )
 
+            st.warning(
+                "⚠️ 題目語音暫時無法播放，"
+                "請直接閱讀畫面上的題目。"
+            )
+
+        # ====================================================
+        # 提示
+        # ====================================================
+
+        st.caption(
+            "如果題目沒有自動播放，"
+            "請按播放器的 ▶️ 播放。"
+        )
+
+        st.info(
+            "請先聽完整題目，"
+            "準備好後再按下「🎙️ 開始回答」。"
+        )
+
+        # ====================================================
+        # 手動開始回答
+        # ====================================================
+
+        button_key = (
+            f"start_answer__"
+            f"{turn_key}"
+        )
+
+        if st.button(
+            "🎙️ 開始回答",
+            key=button_key,
+            type="primary",
+            use_container_width=True,
+        ):
+
+            # ------------------------------------------------
+            # 再確認麥克風
+            # ------------------------------------------------
+
+            if not microphone_receiver_ready(
+                webrtc_ctx
+            ):
+
+                st.warning(
+                    "🎙️ 尚未偵測到麥克風，"
+                    "請確認瀏覽器已允許麥克風權限。"
+                )
+
+                return {
+
+                    "status":
+                        "waiting_mic",
+
+                    "answer":
+                        "",
+
+                    "raw_segments":
+                        [],
+
+                    "audio_path":
+                        "",
+
+                }
+
+            receiver = (
+                getattr(
+                    webrtc_ctx,
+                    "audio_receiver",
+                    None,
+                )
+            )
+
+            # ------------------------------------------------
+            # 清掉開始回答前的聲音
+            # ------------------------------------------------
+
+            _drain_audio_receiver(
+                receiver
+            )
+
+            # ------------------------------------------------
+            # 重設回答開始時間
+            # ------------------------------------------------
+
+            if (
+                start_key
+                in
+                st.session_state
+            ):
+
+                del (
+                    st.session_state[
+                        start_key
+                    ]
+                )
+
+            # ------------------------------------------------
+            # 清空該輪文字
+            # ------------------------------------------------
+
+            st.session_state[
+                segments_key
+            ] = []
+
+            st.session_state[
+                answer_key
+            ] = ""
+
+            # ------------------------------------------------
+            # 正式開始
+            # ------------------------------------------------
+
             st.session_state[
                 phase_key
             ] = "LISTENING"
 
             st.rerun()
+
+        return {
+
+            "status":
+                "asking",
+
+            "answer":
+                "",
+
+            "raw_segments":
+                list(
+                    st.session_state[
+                        segments_key
+                    ]
+                ),
+
+            "audio_path":
+                "",
+
+        }
 
     # ========================================================
     # LISTENING
@@ -1319,7 +1270,7 @@ def run_voice_turn(
     if phase == "LISTENING":
 
         # ====================================================
-        # 等 Receiver
+        # 等待 Receiver
         # ====================================================
 
         if not (
@@ -1328,6 +1279,11 @@ def run_voice_turn(
                 timeout_seconds=8,
             )
         ):
+
+            st.warning(
+                "🎙️ 尚未偵測到麥克風，"
+                "請確認瀏覽器已允許麥克風權限。"
+            )
 
             return {
 
@@ -1346,6 +1302,7 @@ def run_voice_turn(
 
                 "audio_path":
                     "",
+
             }
 
         receiver = (
@@ -1375,18 +1332,11 @@ def run_voice_turn(
 
                 "audio_path":
                     "",
+
             }
 
         # ====================================================
-        # 清掉 TTS 尾音
-        # ====================================================
-
-        _drain_audio_receiver(
-            receiver
-        )
-
-        # ====================================================
-        # 開始計時
+        # 回答開始時間
         # ====================================================
 
         if (
@@ -1402,11 +1352,11 @@ def run_voice_turn(
             )
 
         # ====================================================
-        # Candidate UI
+        # UI
         # ====================================================
 
         st.success(
-            "🎙️ 請開始回答"
+            "✅ 已開始錄音"
         )
 
         st.markdown(
@@ -1414,33 +1364,25 @@ def run_voice_turn(
         )
 
         st.caption(
-            "回答完成時請清楚說："
-            "**回答完畢**"
+            "回答完成時，請清楚說："
+            "**「回答完畢」**"
         )
 
         status_placeholder = (
             st.empty()
         )
 
-        # ====================================================
-        # Audio Buffers
-        # ====================================================
+        status_placeholder.info(
+            "🎙️ 正在接收你的回答..."
+        )
 
-        # ----------------------------------------------------
-        # 尚未成功辨識的音訊
-        # ----------------------------------------------------
+        # ====================================================
+        # 錄音 Buffer
+        # ====================================================
 
         chunk_frames = []
 
-        # ----------------------------------------------------
-        # 完整錄音
-        # ----------------------------------------------------
-
         all_frames = []
-
-        # ----------------------------------------------------
-        # 最後一次 ASR 時間
-        # ----------------------------------------------------
 
         last_asr_time = (
             time.monotonic()
@@ -1453,7 +1395,7 @@ def run_voice_turn(
         while True:
 
             # =================================================
-            # Timeout
+            # 回答時間上限
             # =================================================
 
             elapsed = (
@@ -1465,6 +1407,7 @@ def run_voice_turn(
                 st.session_state[
                     start_key
                 ]
+
             )
 
             if (
@@ -1509,7 +1452,7 @@ def run_voice_turn(
                 return {
 
                     "status":
-                        "timeout",
+                        "finished",
 
                     "answer":
                         final_answer,
@@ -1523,6 +1466,7 @@ def run_voice_turn(
 
                     "audio_path":
                         audio_path,
+
                 }
 
             # =================================================
@@ -1540,7 +1484,7 @@ def run_voice_turn(
             if receiver is None:
 
                 status_placeholder.warning(
-                    "🎙️ 麥克風暫時重新連線中..."
+                    "🎙️ 麥克風重新連線中..."
                 )
 
                 time.sleep(
@@ -1550,7 +1494,7 @@ def run_voice_turn(
                 continue
 
             # =================================================
-            # 取得 Audio Frames
+            # 接收音訊 Frame
             # =================================================
 
             try:
@@ -1579,11 +1523,10 @@ def run_voice_turn(
                 continue
 
             if not frames:
-
                 continue
 
             # =================================================
-            # 完整錄音
+            # 完整 WAV
             # =================================================
 
             all_frames.extend(
@@ -1591,7 +1534,7 @@ def run_voice_turn(
             )
 
             # =================================================
-            # ASR 待辨識音訊
+            # ASR Buffer
             # =================================================
 
             chunk_frames.extend(
@@ -1599,45 +1542,38 @@ def run_voice_turn(
             )
 
             # =================================================
-            # 還不到 6 秒
+            # 還不到 ASR 時間
             # =================================================
 
             if (
 
                 time.monotonic()
+
                 -
+
                 last_asr_time
 
                 <
+
                 asr_interval_seconds
+
             ):
 
                 continue
 
             # =================================================
-            # 準備送 ASR
+            # 送 ASR
             # =================================================
 
             frames_for_asr = (
                 chunk_frames.copy()
             )
 
-            # ------------------------------------------------
-            # 先清空
-            #
-            # 如果辨識失敗，
-            # 稍後會再把它放回去
-            # ------------------------------------------------
-
             chunk_frames.clear()
 
             last_asr_time = (
                 time.monotonic()
             )
-
-            # =================================================
-            # ASR
-            # =================================================
 
             try:
 
@@ -1647,11 +1583,9 @@ def run_voice_turn(
                     )
                 )
 
-                # =================================================
-                # WAV 建立失敗
-                #
-                # 音訊不能丟
-                # =================================================
+                # ------------------------------------------------
+                # WAV 建立失敗，不丟音訊
+                # ------------------------------------------------
 
                 if not wav_bytes:
 
@@ -1677,10 +1611,6 @@ def run_voice_turn(
                     )
                 )
 
-                # =================================================
-                # 取得真正文字
-                # =================================================
-
                 text = (
                     _extract_transcription_text(
                         result
@@ -1688,12 +1618,31 @@ def run_voice_turn(
                 )
 
                 # =================================================
-                # ★ 關鍵
+                # Debug
+                # =================================================
+
+                print(
+                    "\n===== Voice Interview ASR ====="
+                )
+
+                print(
+                    "turn_key =",
+                    turn_key,
+                )
+
+                print(
+                    "text =",
+                    repr(text),
+                )
+
+                print(
+                    "================================\n"
+                )
+
+                # =================================================
+                # 沒辨識出文字
                 #
-                # 沒辨識到文字：
-                #
-                # 不丟掉這段音訊
-                # 下一次和新音訊一起辨識
+                # 音訊放回 Buffer
                 # =================================================
 
                 if not text:
@@ -1704,14 +1653,14 @@ def run_voice_turn(
                         chunk_frames
                     )
 
-                    status_placeholder.success(
-                        "🎙️ 繼續聆聽中..."
+                    status_placeholder.info(
+                        "🎙️ 正在接收你的回答..."
                     )
 
                     continue
 
                 # =================================================
-                # 有成功辨識
+                # 成功辨識
                 # =================================================
 
                 segments = (
@@ -1721,7 +1670,7 @@ def run_voice_turn(
                 )
 
                 # ------------------------------------------------
-                # 避免完全相同片段
+                # 避免完全相同 Segment 重複加入
                 # ------------------------------------------------
 
                 if (
@@ -1733,25 +1682,34 @@ def run_voice_turn(
                     segments[-1]
                     !=
                     text
+
                 ):
 
                     segments.append(
                         text
                     )
 
-                # =================================================
-                # 完整文字
-                # =================================================
-
                 full_text = (
+
                     " ".join(
                         segments
                     )
+
                     .strip()
+
                 )
 
                 # =================================================
-                # 是否回答完畢
+                # Debug
+                # =================================================
+
+                print(
+                    "目前完整回答：",
+                    full_text,
+                )
+
+                # =================================================
+                # 回答完畢
                 # =================================================
 
                 if (
@@ -1781,9 +1739,27 @@ def run_voice_turn(
                         audio_path_key
                     ] = audio_path
 
+                    # ------------------------------------------------
+                    # 鎖定完成狀態
+                    # ------------------------------------------------
+
                     st.session_state[
                         phase_key
                     ] = "FINISHED"
+
+                    print(
+                        "✅ 偵測到回答完畢"
+                    )
+
+                    print(
+                        "最終回答：",
+                        final_answer,
+                    )
+
+                    print(
+                        "錄音檔：",
+                        audio_path,
+                    )
 
                     status_placeholder.success(
                         "✅ 回答完成，"
@@ -1805,29 +1781,39 @@ def run_voice_turn(
 
                         "audio_path":
                             audio_path,
+
                     }
 
                 # =================================================
-                # 還沒說回答完畢
+                # 還沒回答完畢
                 # =================================================
 
-                status_placeholder.success(
-                    "🎙️ 繼續聆聽中..."
+                status_placeholder.info(
+                    "🎙️ 正在接收你的回答..."
                 )
 
             # =================================================
-            # ASR 發生 Exception
+            # ASR Error
             # =================================================
 
             except Exception as e:
 
                 print(
-                    "[ASR Error]",
+                    "\n===== ASR Error ====="
+                )
+
+                print(
+                    type(e).__name__,
                     e,
                 )
 
+                print(
+                    "=====================\n"
+                )
+
                 # ------------------------------------------------
-                # ★ 同樣不能丟音訊
+                # API 暫時失敗時
+                # 不丟掉這段音訊
                 # ------------------------------------------------
 
                 chunk_frames = (
@@ -1837,7 +1823,7 @@ def run_voice_turn(
                 )
 
                 status_placeholder.warning(
-                    "語音辨識暫時失敗，"
+                    "⚠️ 語音辨識暫時失敗，"
                     "系統仍會繼續收音。"
                 )
 
@@ -1867,4 +1853,5 @@ def run_voice_turn(
                 audio_path_key,
                 "",
             ),
+
     }
