@@ -1,29 +1,5 @@
-# ============================================================
-# candidate_app.py
-#
-# AI 輔助人才初篩系統
-# 候選人端
-#
-# 完整流程：
-#
-# 1. 候選人輸入姓名
-# 2. 選擇應徵職缺
-# 3. 第 0 題：自我介紹
-# 4. Qwen ASR 轉成 self_intro_text
-# 5. multilingual-e5-large 個人化選出 6 題
-# 6. 正式 AI 語音面試
-# 7. Gemma 動態追問
-# 8. 每題最多 3 次追問
-# 9. 完成 6 題後 AI 統一評分
-# 10. 儲存面試紀錄與評分
-# 11. 候選人不顯示評分結果
-#
-# ============================================================
-
-
 import pandas as pd
 import streamlit as st
-
 
 # ============================================================
 # AI
@@ -71,7 +47,7 @@ from database import (
 # ============================================================
 
 st.set_page_config(
-    page_title="AI 輔助人才初篩系統",
+    page_title="AI面試系統",
     page_icon="💼",
     layout="wide",
 )
@@ -853,11 +829,11 @@ def save_current_question(
 def home_page():
 
     st.title(
-        "💼 AI 輔助人才初篩系統"
+        "💼 AI面試系統"
     )
 
     st.write(
-        "歡迎參加本次 AI 初篩面試。"
+        "歡迎參加本次 AI 面試。"
     )
 
     st.write(
@@ -874,7 +850,7 @@ def home_page():
     candidate_name = (
         st.text_input(
 
-            "候選人姓名",
+            "姓名",
 
             value=(
                 st.session_state.get(
@@ -946,8 +922,7 @@ def home_page():
 正式面試前會先進行一段 **不計分的自我介紹**。
 
 系統會根據自我介紹內容進行個人化選題，
-正式題目仍會依照 Interview Blueprint
-維持固定的能力面向與題數。
+正式題目仍會依照固定的出題規則維持固定的能力面向與題數。
 """
     )
 
@@ -958,7 +933,7 @@ def home_page():
 1. 輸入姓名並選擇職缺  
 2. 進行第 0 題自我介紹  
 3. 系統使用語音辨識取得自我介紹內容  
-4. E5 依自我介紹、能力面向與職缺進行個人化選題  
+4. 依自我介紹、能力面向與職缺進行個人化選題  
 5. 開始正式 6 題面試  
 6. AI 可能依回答內容進行動態追問  
 7. 回答完成時請說「回答完畢」  
@@ -973,7 +948,7 @@ def home_page():
     # ========================================================
 
     if st.button(
-        "🚀 開始 AI 初篩面試",
+        "🚀 開始 AI 面試",
         type="primary",
         use_container_width=True,
     ):
@@ -981,7 +956,7 @@ def home_page():
         if not candidate_name.strip():
 
             st.warning(
-                "請先輸入候選人姓名。"
+                "請先輸入姓名。"
             )
 
             return
@@ -1030,7 +1005,7 @@ def self_intro_page():
     )
 
     st.caption(
-        f"候選人：{st.session_state.candidate_name}"
+        f"求職者：{st.session_state.candidate_name}"
         f" ｜ "
         f"職缺：{st.session_state.job}"
     )
@@ -1334,7 +1309,7 @@ def self_intro_page():
         )
 
         st.error(
-            "❌ E5 個人化選題失敗"
+            "❌個人化選題失敗"
         )
 
         st.exception(
@@ -1443,11 +1418,11 @@ def interview_page():
     # ========================================================
 
     st.title(
-        "💼 AI 初篩面試"
+        "💼 AI 面試"
     )
 
     st.caption(
-        f"候選人：{st.session_state.candidate_name}"
+        f"求職者：{st.session_state.candidate_name}"
         f" ｜ "
         f"職缺：{st.session_state.job}"
     )
@@ -2215,7 +2190,7 @@ def complete_interview():
                         ),
 
                         stage_name=(
-                            "AI 初篩面試"
+                            "AI 面試"
                         ),
 
                     )
@@ -2370,7 +2345,7 @@ def complete_interview():
     )
 
     st.success(
-        "感謝你完成本次 AI 初篩面試。"
+        "感謝你完成本次 AI 面試。"
     )
 
     st.write(
@@ -2379,11 +2354,6 @@ def complete_interview():
 
     st.write(
         "後續結果將由相關人員進行確認。"
-    )
-
-    st.info(
-        "此頁不提供 AI 評分、分數、"
-        "Red Flag 或錄取結果。"
     )
 
     st.divider()
