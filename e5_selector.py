@@ -382,22 +382,13 @@ DIMENSION_KEYWORDS = {
 
 # ============================================================
 # 職缺描述
+#
+# 改由 Excel 的 Job_Description 工作表讀取
+# 欄位：
+# Target_Role
+# Role_Display_Name
+# Job_Description
 # ============================================================
-
-JOB_DESCRIPTIONS = {
-
-    "AMHS": (
-        "AMHS 自動化物料搬運系統工程師。"
-        "負責半導體晶圓廠自動化物料搬運系統，"
-        "包含 OHT 天車、Stocker 立體倉儲、"
-        "自動化設備、系統監控、異常排查、"
-        "設備維護、資料分析、問題排除、"
-        "跨部門合作、製造現場整合、"
-        "工安、SOP、輪班、On-call "
-        "以及緊急異常處理。"
-    ),
-
-}
 
 
 # ============================================================
@@ -547,6 +538,50 @@ def load_question_data():
 
 
 # ============================================================
+# 讀取 Job Description
+# ============================================================
+
+def load_job_description_data():
+
+    job_df = pd.read_excel(
+        EXCEL_PATH,
+        sheet_name="Job_Description",
+        engine="openpyxl",
+    )
+
+    job_df.columns = (
+        job_df.columns
+        .astype(str)
+        .str.strip()
+    )
+
+    required_columns = [
+        "Target_Role",
+        "Role_Display_Name",
+        "Job_Description",
+    ]
+
+    for column in required_columns:
+
+        if column not in job_df.columns:
+
+            raise ValueError(
+                f"❌ Job_Description 缺少欄位：{column}"
+            )
+
+    for column in required_columns:
+
+        job_df[column] = (
+            job_df[column]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+        )
+
+    return job_df
+
+
+# ============================================================
 # Allowed Types
 # ============================================================
 
@@ -586,6 +621,127 @@ def parse_allowed_types(
             result.append(
                 item
             )
+
+    return result
+
+
+# ============================================================
+# Source Priority
+#
+# Excel 範例：
+# Target_Role → COMMON
+#
+# 說明：
+# - Target_Role 代表目前應徵職缺 job_code
+# - COMMON 代表通用題
+# - 若 Excel 空白，預設仍為「專屬題 → COMMON」
+# ============================================================
+
+def parse_source_priority(
+    value,
+    job_code,
+):
+
+    job_code = str(
+        job_code or ""
+    ).strip()
+
+    text = str(
+        value or ""
+    ).strip()
+
+    if not text:
+
+        return [
+            job_code,
+            "COMMON",
+        ]
+
+    # 支援：
+    # Target_Role → COMMON
+    # Target_Role -> COMMON
+    # Target_Role, COMMON
+    # Target_Role / COMMON
+    parts = re.split(
+        r"\s*(?:→|->|>|,|，|/|;|；|\|)\s*",
+        text,
+    )
+
+    result = []
+
+    for item in parts:
+
+        item = str(
+            item or ""
+        ).strip()
+
+        if not item:
+
+            continue
+
+        normalized = (
+            item
+            .replace(" ", "")
+            .lower()
+        )
+
+        if normalized in {
+            "target_role",
+            "targetrole",
+            "job",
+            "job_code",
+            "jobcode",
+            "職缺",
+            "專屬題",
+            "職缺專屬",
+        }:
+
+            source = job_code
+
+        elif normalized in {
+            "common",
+            "通用",
+            "通用題",
+        }:
+
+            source = "COMMON"
+
+        else:
+
+            # 如果 Excel 直接寫實際職缺代碼，
+            # 例如 Operator → COMMON，
+            # 也可以直接使用。
+            source = item
+
+        if (
+            source
+            and
+            source not in result
+        ):
+
+            result.append(
+                source
+            )
+
+    # 安全機制：
+    # 若 Excel 內容無法解析，仍採專屬題優先。
+    if not result:
+
+        return [
+            job_code,
+            "COMMON",
+        ]
+
+    # 若有寫 Source_Priority，
+    # 但漏掉 COMMON，仍自動補在最後，
+    # 避免專屬題不足時無題可補。
+    if (
+        "COMMON" not in result
+    ):
+
+        result.append(
+            "COMMON"
+        )
 
     return result
 
@@ -1011,6 +1167,8 @@ def build_question_passage(
 
 # ============================================================
 # Job Description
+#
+# 從 Excel 的 Job_Description 工作表讀取
 # ============================================================
 
 def get_job_description(
@@ -1021,13 +1179,56 @@ def get_job_description(
         job_code or ""
     ).strip()
 
-    if job_code in JOB_DESCRIPTIONS:
+    job_df = (
+        load_job_description_data()
+    )
 
-        return (
-            JOB_DESCRIPTIONS[
-                job_code
+    matched = (
+
+        job_df[
+
+            job_df[
+                "Target_Role"
             ]
-        )
+
+            ==
+
+            job_code
+
+        ]
+
+        .copy()
+
+    )
+
+    if not matched.empty:
+
+        role_display_name = str(
+            matched.iloc[0].get(
+                "Role_Display_Name",
+                "",
+            )
+            or ""
+        ).strip()
+
+        job_description = str(
+            matched.iloc[0].get(
+                "Job_Description",
+                "",
+            )
+            or ""
+        ).strip()
+
+        if job_description:
+
+            if role_display_name:
+
+                return (
+                    f"{role_display_name}。"
+                    f"{job_description}"
+                )
+
+            return job_description
 
     return (
 
@@ -1350,6 +1551,16 @@ def build_personalized_interview_questions(
                 rule[
                     "Avoid_Same_Secondary_Tag"
                 ]
+            )
+        )
+
+        source_priority = (
+            parse_source_priority(
+                rule.get(
+                    "Source_Priority",
+                    "",
+                ),
+                job_code,
             )
         )
 
@@ -1677,325 +1888,173 @@ def build_personalized_interview_questions(
         ] = dimension_signals
 
         # ====================================================
-        # 7. Dimension Score
+        # 7. Source Priority：專屬合格題優先，COMMON 補題
+        #
+        # 正式題必須先符合：
+        # 1. Dimension_Score >= DIMENSION_MIN_SCORE
+        # 2. Dimension_Signal == True
+        #
+        # 專屬題不足時，才進 COMMON。
+        # 專屬題 + COMMON 都不足時，才啟動 fallback。
         # ====================================================
-
-        score_pool = (
-
-            pool[
-
-                pool[
-                    "Dimension_Score"
-                ]
-
-                >=
-
-                DIMENSION_MIN_SCORE
-
-            ]
-
-            .copy()
-
-        )
-
-        # ====================================================
-        # 8. 強核心 Signal
-        # ====================================================
-
-        signal_pool = (
-
-            score_pool[
-
-                score_pool[
-                    "Dimension_Signal"
-                ]
-
-                ==
-
-                True
-
-            ]
-
-            .copy()
-
-        )
 
         print(
-            "原候選題：",
-            len(
-                pool
+            "Source Priority：",
+            " → ".join(
+                source_priority
             ),
         )
-
-        print(
-            "通過 Dimension Score：",
-            len(
-                score_pool
-            ),
-        )
-
-        print(
-            "通過強核心規則：",
-            len(
-                signal_pool
-            ),
-        )
-
-        # ====================================================
-        # 安全機制
-        # ====================================================
-
-        if (
-            len(
-                signal_pool
-            )
-            >=
-            count
-        ):
-
-            pool = (
-                signal_pool
-            )
-
-            print(
-                "✅ 使用：強核心題池"
-            )
-
-        elif (
-            len(
-                score_pool
-            )
-            >=
-            count
-        ):
-
-            pool = (
-                score_pool
-            )
-
-            print(
-                "⚠️ 強核心題不足，使用 Dimension 合格題池"
-            )
-
-        else:
-
-            pool = (
-
-                pool
-
-                .sort_values(
-
-                    by=[
-                        "Dimension_Score"
-                    ],
-
-                    ascending=[
-                        False
-                    ],
-
-                    kind="stable",
-
-                )
-
-                .head(
-                    count
-                )
-
-                .copy()
-
-            )
-
-            print(
-                "⚠️ Dimension 題不足，使用最高 Dimension Score"
-            )
-
-        # ====================================================
-        # 9. Final Score 排序
-        # ====================================================
-
-        pool = (
-
-            pool
-
-            .sort_values(
-
-                by=[
-                    "Final_Score"
-                ],
-
-                ascending=[
-                    False
-                ],
-
-                kind="stable",
-
-            )
-
-        )
-
-        # ====================================================
-        # Debug
-        # ====================================================
-
-        print()
-
-        print(
-            "最終候選排名："
-        )
-
-        for rank, (_, row) in enumerate(
-            pool.iterrows(),
-            start=1,
-        ):
-
-            print()
-
-            print(
-                f"{rank}. Final={row['Final_Score']:.4f}"
-            )
-
-            print(
-                f"   Personal={row['Personal_Score']:.4f}"
-            )
-
-            print(
-                f"   Dimension={row['Dimension_Score']:.4f}"
-            )
-
-            print(
-                f"   Job={row['Job_Score']:.4f}"
-            )
-
-            print(
-                f"   Signal={row['Dimension_Signal']}"
-            )
-
-            print(
-                f"   題目={row['Question_Text']}"
-            )
-
-        # ====================================================
-        # 正式選題
-        # ====================================================
 
         picked_count = 0
 
         # ----------------------------------------------------
-        # 優先避免 Secondary Tag 重複
+        # 建立「正式合格題池」
         # ----------------------------------------------------
 
-        if (
-            avoid_same_tag
-            and
-            used_tags
+        def build_qualified_source_pool(
+            source_df,
         ):
 
-            preferred_pool = (
+            if source_df.empty:
+                return source_df.copy()
 
-                pool[
-
-                    ~pool[
-                        "Secondary_Tag"
-                    ]
-
-                    .isin(
-                        used_tags
+            qualified = (
+                source_df[
+                    (
+                        source_df[
+                            "Dimension_Score"
+                        ]
+                        >=
+                        DIMENSION_MIN_SCORE
                     )
-
+                    &
+                    (
+                        source_df[
+                            "Dimension_Signal"
+                        ]
+                        ==
+                        True
+                    )
                 ]
-
+                .copy()
+                .sort_values(
+                    by="Final_Score",
+                    ascending=False,
+                    kind="stable",
+                )
+                .drop_duplicates(
+                    subset=[
+                        "Question_Text"
+                    ],
+                    keep="first",
+                )
+                .reset_index(
+                    drop=True
+                )
             )
 
-        else:
+            return qualified
 
-            preferred_pool = (
-                pool
-            )
+        # ----------------------------------------------------
+        # 從指定題池選題
+        # ----------------------------------------------------
 
-        # ====================================================
-        # 第一輪
-        # ====================================================
+        def pick_from_pool(
+            source_pool,
+            source_name,
+            allow_relaxed=False,
+        ):
 
-        for _, row in preferred_pool.iterrows():
+            nonlocal picked_count
 
             if (
-                picked_count
-                >=
-                count
+                picked_count >= count
+                or source_pool.empty
+            ):
+                return
+
+            print()
+            print(
+                f"來源：{source_name}"
+            )
+            print(
+                "來源候選題：",
+                len(source_pool),
+            )
+            print(
+                "來源排名："
+            )
+
+            # debug 顯示也統一按照 Final Score 由高到低
+            source_pool = (
+                source_pool
+                .copy()
+                .sort_values(
+                    by="Final_Score",
+                    ascending=False,
+                    kind="stable",
+                )
+                .reset_index(
+                    drop=True
+                )
+            )
+
+            for rank, (_, debug_row) in enumerate(
+                source_pool.iterrows(),
+                start=1,
             ):
 
-                break
-
-            question_text = str(
-                row.get(
-                    "Question_Text",
-                    "",
+                print()
+                print(
+                    f"{rank}. Final={float(debug_row['Final_Score']):.4f}"
                 )
-                or ""
-            ).strip()
-
-            if not question_text:
-
-                continue
-
-            if question_text in used_questions:
-
-                continue
-
-            item = (
-                row.to_dict()
-            )
-
-            item[
-                "_Blueprint_Order"
-            ] = order
-
-            selected_rows.append(
-                item
-            )
-
-            used_questions.add(
-                question_text
-            )
-
-            secondary_tag = str(
-                row.get(
-                    "Secondary_Tag",
-                    "",
+                print(
+                    f"   Personal={float(debug_row['Personal_Score']):.4f}"
                 )
-                or ""
-            ).strip()
-
-            if secondary_tag:
-
-                used_tags.add(
-                    secondary_tag
+                print(
+                    f"   Dimension={float(debug_row['Dimension_Score']):.4f}"
+                )
+                print(
+                    f"   Job={float(debug_row['Job_Score']):.4f}"
+                )
+                print(
+                    f"   Signal={debug_row['Dimension_Signal']}"
+                )
+                print(
+                    f"   題目={debug_row['Question_Text']}"
                 )
 
-            picked_count += 1
+            # ------------------------------------------------
+            # 第一輪：優先避免 Secondary_Tag 重複
+            # ------------------------------------------------
 
-        # ====================================================
-        # 第二輪補題
-        # ====================================================
+            if (
+                avoid_same_tag
+                and used_tags
+            ):
 
-        if (
-            picked_count
-            <
-            count
-        ):
+                preferred_pool = (
+                    source_pool[
+                        ~source_pool[
+                            "Secondary_Tag"
+                        ].isin(
+                            used_tags
+                        )
+                    ]
+                    .copy()
+                )
 
-            for _, row in pool.iterrows():
+            else:
+                preferred_pool = source_pool.copy()
 
-                if (
-                    picked_count
-                    >=
-                    count
-                ):
+            # 第一輪選題
+            for _, candidate_row in preferred_pool.iterrows():
 
+                if picked_count >= count:
                     break
 
                 question_text = str(
-                    row.get(
+                    candidate_row.get(
                         "Question_Text",
                         "",
                     )
@@ -2003,31 +2062,21 @@ def build_personalized_interview_questions(
                 ).strip()
 
                 if not question_text:
-
                     continue
 
                 if question_text in used_questions:
-
                     continue
 
-                item = (
-                    row.to_dict()
-                )
-
+                item = candidate_row.to_dict()
                 item[
                     "_Blueprint_Order"
                 ] = order
 
-                selected_rows.append(
-                    item
-                )
-
-                used_questions.add(
-                    question_text
-                )
+                selected_rows.append(item)
+                used_questions.add(question_text)
 
                 secondary_tag = str(
-                    row.get(
+                    candidate_row.get(
                         "Secondary_Tag",
                         "",
                     )
@@ -2035,12 +2084,260 @@ def build_personalized_interview_questions(
                 ).strip()
 
                 if secondary_tag:
-
                     used_tags.add(
                         secondary_tag
                     )
 
                 picked_count += 1
+
+            # ------------------------------------------------
+            # 第二輪：若只因 Tag 去重導致不足，
+            # 可在同一個「合格題池」內再補。
+            # ------------------------------------------------
+
+            if picked_count < count:
+
+                for _, candidate_row in source_pool.iterrows():
+
+                    if picked_count >= count:
+                        break
+
+                    question_text = str(
+                        candidate_row.get(
+                            "Question_Text",
+                            "",
+                        )
+                        or ""
+                    ).strip()
+
+                    if not question_text:
+                        continue
+
+                    if question_text in used_questions:
+                        continue
+
+                    item = candidate_row.to_dict()
+                    item[
+                        "_Blueprint_Order"
+                    ] = order
+
+                    selected_rows.append(item)
+                    used_questions.add(question_text)
+
+                    secondary_tag = str(
+                        candidate_row.get(
+                            "Secondary_Tag",
+                            "",
+                        )
+                        or ""
+                    ).strip()
+
+                    if secondary_tag:
+                        used_tags.add(
+                            secondary_tag
+                        )
+
+                    picked_count += 1
+
+        # ====================================================
+        # 8. 依 Source_Priority 選「合格題」
+        #
+        # 例：Operator → COMMON
+        # 先選 Operator 中真正合格的題目，
+        # 不足才到 COMMON 找真正合格的題目。
+        # ====================================================
+
+        for source_name in source_priority:
+
+            if picked_count >= count:
+                break
+
+            raw_source_pool = (
+                pool[
+                    pool[
+                        "Target_Role"
+                    ]
+                    ==
+                    source_name
+                ]
+                .copy()
+            )
+
+            qualified_source_pool = (
+                build_qualified_source_pool(
+                    raw_source_pool
+                )
+            )
+
+            print()
+            print(
+                f"來源 {source_name}："
+                f"原始 {len(raw_source_pool)} 題，"
+                f"正式合格 {len(qualified_source_pool)} 題"
+            )
+
+            if qualified_source_pool.empty:
+                continue
+
+            pick_from_pool(
+                source_pool=(
+                    qualified_source_pool
+                ),
+                source_name=source_name,
+            )
+
+        # ====================================================
+        # 9. FALLBACK
+        #
+        # 專屬題與 COMMON 的正式合格題都不足時才啟用。
+        # fallback 仍分層，不會直接亂拿：
+        #
+        # A. Dimension >= 0.86，但 Signal=False
+        # B. Signal=True，但 Dimension < 0.86
+        # C. 最後才用剩餘題目
+        #
+        # 每一層都依 Final Score 由高到低。
+        # ====================================================
+
+        if picked_count < count:
+
+            print()
+            print(
+                "⚠️ 合格專屬題與 COMMON 仍不足，啟用 FALLBACK"
+            )
+
+            remaining_pool = (
+                pool[
+                    ~pool[
+                        "Question_Text"
+                    ].astype(str).isin(
+                        used_questions
+                    )
+                ]
+                .copy()
+            )
+
+            # -------------------------
+            # Fallback A
+            # Dimension 合格，但沒有強核心訊號
+            # -------------------------
+
+            fallback_a = (
+                remaining_pool[
+                    (
+                        remaining_pool[
+                            "Dimension_Score"
+                        ]
+                        >=
+                        DIMENSION_MIN_SCORE
+                    )
+                    &
+                    (
+                        remaining_pool[
+                            "Dimension_Signal"
+                        ]
+                        ==
+                        False
+                    )
+                ]
+                .copy()
+                .sort_values(
+                    by="Final_Score",
+                    ascending=False,
+                    kind="stable",
+                )
+            )
+
+            if not fallback_a.empty:
+                pick_from_pool(
+                    source_pool=fallback_a,
+                    source_name=(
+                        "FALLBACK_A_Dimension合格"
+                    ),
+                    allow_relaxed=True,
+                )
+
+        if picked_count < count:
+
+            remaining_pool = (
+                pool[
+                    ~pool[
+                        "Question_Text"
+                    ].astype(str).isin(
+                        used_questions
+                    )
+                ]
+                .copy()
+            )
+
+            # -------------------------
+            # Fallback B
+            # 有強核心訊號，但 Dimension 稍低
+            # -------------------------
+
+            fallback_b = (
+                remaining_pool[
+                    remaining_pool[
+                        "Dimension_Signal"
+                    ]
+                    ==
+                    True
+                ]
+                .copy()
+                .sort_values(
+                    by=[
+                        "Dimension_Score",
+                        "Final_Score",
+                    ],
+                    ascending=[
+                        False,
+                        False,
+                    ],
+                    kind="stable",
+                )
+            )
+
+            if not fallback_b.empty:
+                pick_from_pool(
+                    source_pool=fallback_b,
+                    source_name=(
+                        "FALLBACK_B_強核心"
+                    ),
+                    allow_relaxed=True,
+                )
+
+        if picked_count < count:
+
+            remaining_pool = (
+                pool[
+                    ~pool[
+                        "Question_Text"
+                    ].astype(str).isin(
+                        used_questions
+                    )
+                ]
+                .copy()
+                .sort_values(
+                    by=[
+                        "Dimension_Score",
+                        "Final_Score",
+                    ],
+                    ascending=[
+                        False,
+                        False,
+                    ],
+                    kind="stable",
+                )
+            )
+
+            if not remaining_pool.empty:
+                pick_from_pool(
+                    source_pool=remaining_pool,
+                    source_name=(
+                        "FALLBACK_C_最後補題"
+                    ),
+                    allow_relaxed=True,
+                )
 
         print()
 
